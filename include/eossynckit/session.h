@@ -86,6 +86,10 @@ public:
   int suggestedWindow() const;  // how many requests should be waiting for an answer now. 0: wait a moment
   void setMaxPerSecond(double n);  // changes SessionOptions::maxPerSecond
 
+  // Has Eos caught up with everything sent before `t`? Asks with a ping if need be, so call it again until it is true.
+  // Tells a late reply from a lost one. Always true with SessionOptions::pingMs = 0.
+  bool caughtUpSince(Clock::time_point t);
+
   // With maxPerSecond, messages wait their turn in here and go out during tick().
   size_t queued() const;
 

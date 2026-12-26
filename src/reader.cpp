@@ -73,8 +73,9 @@ void Reader::ask(Batch& b, int rounds, const Progress& progress)
         progress(shown = b.got, count);
       if (m_S.queued())
         b.last = Clock::now();
-      // A slow console hasn't lost anything: asking again would only add to its work.
-      if (Clock::now() - b.last > milliseconds(std::max(opt.replyMs, static_cast<int>(3 * m_S.pingMs()))))
+      // A slow console hasn't lost anything, and asking again would only add to its work. So a reply is lost only if Eos
+      // has answered a later ping.
+      if (Clock::now() - b.last > milliseconds(opt.replyMs) && m_S.caughtUpSince(b.last))
       {
         if (!b.got)
           return;  // Eos doesn't know this request, so the rest would only wait as long again
@@ -202,7 +203,7 @@ std::map<int, ReadResult> Reader::readLists(Type type, const std::vector<int>& l
     return true;
   };
   b.last = Clock::now();
-  while (b.got && m_S.connected() && !m_S.cancelled() && !complete() && Clock::now() - b.last < milliseconds(200))
+  while (b.got && m_S.connected() && !m_S.cancelled() && !complete() && (Clock::now() - b.last < milliseconds(200) || !m_S.caughtUpSince(b.last)))
     m_S.pump(10);
   m_S.removeHandler(id);
 

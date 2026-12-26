@@ -157,6 +157,27 @@ static void slowConsole()
   CHECK(s.load() == Load::Overloaded && s.suggestedWindow() == 0);
 }
 
+// A pause much longer than replyMs is not a lost reply, with or without pings during the read.
+static void pausingConsole()
+{
+  for (const bool adaptive : {true, false})
+    for (const int at : {1, 20})  // the count, and a cue
+    {
+      FakeConsole console;
+      console.cues = 60;
+      SessionOptions o = quick(console);
+      o.replyMs = 150;
+      o.adaptive = adaptive;
+      Session s(o);
+      CHECK(s.connect());
+      const size_t before = console.received().size();
+      console.stallMs = 700;
+      console.stallAt = at;
+      CHECK(Reader(s).read(CUE, 1).ok());
+      CHECK(console.received().size() == before + 61);
+    }
+}
+
 static void tracking()
 {
   FakeConsole console;
@@ -304,6 +325,7 @@ int main()
   manyLists();
   throttling();
   slowConsole();
+  pausingConsole();
   tracking();
   liveShowFollows();
   connecting();

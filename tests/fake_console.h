@@ -28,6 +28,7 @@ public:
   // Any time.
   std::atomic<bool> drop{false}, silent{false};
   std::atomic<int> timecode{1};    // of every cue, in hours
+  std::atomic<int> stallAt{0}, stallMs{0};  // before the n-th message from now, do nothing for this long
   std::atomic<int> replyDelay{0};  // milliseconds for each message
   std::atomic<int> maxWaiting{0}, connections{0};
   std::string longText = std::string(300, 'x') + "end";
@@ -167,6 +168,8 @@ private:
             continue;
           if (m->path.find("/index/") != std::string::npos)
             maxWaiting = std::max(maxWaiting.load(), ++waiting);
+          if (stallAt > 0 && --stallAt == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
           if (replyDelay)
             std::this_thread::sleep_for(std::chrono::milliseconds(replyDelay));
           std::lock_guard<std::mutex> l(m_Lock);

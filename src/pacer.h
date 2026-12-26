@@ -44,11 +44,14 @@ public:
     m_Pinged = true, m_LastPing = now;
   }
   bool waiting() const { return m_Pinged; }
+  // Was a ping answered that went out after `t` and after the last request?
+  bool answeredSince(Clock::time_point t) const { return m_AnsweredPing > std::max(t, m_LastSent); }
   void answered(Clock::time_point now)
   {
     if (!m_Pinged)
       return;
     m_Pinged = false;
+    m_AnsweredPing = m_LastPing;
     m_Delay = ms(now - m_LastPing);
     // The quickest it has been. The slower of two, because one ping can take from 0 to 30 ms on an idle console.
     const double two = std::max(m_Delay, m_Before);
@@ -96,7 +99,7 @@ private:
 
   double m_Max = 0;
   bool m_Adaptive;
-  Clock::time_point m_NextSend{}, m_LastSent{}, m_LastPing{};
+  Clock::time_point m_NextSend{}, m_LastSent{}, m_LastPing{}, m_AnsweredPing{};
   bool m_Pinged = false;
   double m_Delay = 0, m_Before = 0, m_Usual = -1, m_Window = 10;
 };

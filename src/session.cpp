@@ -259,6 +259,14 @@ size_t Session::queued() const { return m->queue.size(); }
 void Session::setMaxPerSecond(double n) { m->opt.maxPerSecond = n, m->pacer.setMaxPerSecond(n); }
 Load Session::load() const { return m->pacer.load(Clock::now()); }
 double Session::pingMs() const { return m->pacer.delay(Clock::now()); }
+bool Session::caughtUpSince(Clock::time_point t)
+{
+  if (!connected() || m->opt.pingMs <= 0 || m->pacer.answeredSince(t))
+    return true;
+  if (!m->pacer.waiting())
+    m->ping();
+  return false;
+}
 double Session::usualPingMs() const { return m->pacer.usual(); }
 int Session::suggestedWindow() const
 {
