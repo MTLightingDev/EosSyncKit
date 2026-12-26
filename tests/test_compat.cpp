@@ -1,0 +1,92 @@
+// Run against different copies of EosSyncLib: whatever that copy can do, the results must be the same.
+#include "check.h"
+#include "fake_console.h"
+
+#include <eossynckit/compat.h>
+#include <eossynckit/live_show.h>
+
+#include <stdexcept>
+
+using namespace eossynckit;
+
+static bool syncs(compat::Preference p)
+{
+  compat::prefer(compat::kLongReplies, p);
+  FakeConsole console;
+  console.cues = 25;
+  SessionOptions o;
+  o.port = console.start();
+  Session s(o);
+  CHECK(s.connect());
+  LiveShow show(s, {EosTarget::EOS_TARGET_CUELIST, EosTarget::EOS_TARGET_CUE, EosTarget::EOS_TARGET_MACRO});
+  for (const auto end = Clock::now() + std::chrono::seconds(6); !show.synchronized() && show.quietMs() < 1500 && Clock::now() < end;)
+    s.tick(2), show.tick();
+  if (!show.synchronized())
+    return false;
+  const auto* cues = show.data().GetTargetList(EosTarget::EOS_TARGET_CUE, 1);
+  const auto* macros = show.data().GetTargetList(EosTarget::EOS_TARGET_MACRO, 0);
+  if (!cues || !macros || cues->GetTargets().size() != 25 || cues->GetUIDLookup().size() != 25 || macros->GetTargets().size() != 1)
+    return false;
+  const auto& cue = cues->GetTargets().begin()->second.list.at(0)->GetPropGroups().at("").props;
+  const auto& text = macros->GetTargets().begin()->second.list.at(0)->GetPropGroups().at("text").props;
+  return cue.size() == 31 && cue[2].value == "Cue label 1" && cue[27].value == console.longText && cue[30].value == "last" &&
+         text.size() == 5 && text[2].value == "first" && text[4].value == "third";
+}
+
+static bool knowsPeer(compat::Preference p)
+{
+  compat::prefer(compat::kAcceptAddress, p);
+  EosLog log;
+  for (unsigned short port = 41000; port < 41100; port++)
+  {
+    auto server = makeTcpServer();
+    if (!server->Initialize(log, "127.0.0.1", port))
+      continue;
+    std::unique_ptr<EosTcp> client(EosTcp::Create());
+    client->Initialize(log, "127.0.0.1", port);
+    const Client c = accept(*server, log, 1000);
+    client->Tick(log);
+    const bool ok = c.tcp && c.ip == "127.0.0.1" && c.port != 0 && client->GetConnectState() == EosTcp::CONNECT_CONNECTED;
+    client->Shutdown();
+    return ok;
+  }
+  return false;
+}
+
+int main()
+{
+  std::fputs(compat::reportText().c_str(), stdout);
+  using P = compat::Preference;
+  for (const auto& s : compat::report())
+  {
+    CHECK(s.provider == (s.nativeWorks || !s.feature.hasFallback ? compat::Provider::Native : compat::Provider::Fallback));
+    // Automatic and the fallback always work. EosSyncLib's own code works exactly when its test says so.
+    if (s.feature.id == compat::kLongReplies)
+    {
+      CHECK(syncs(P::Automatic));
+      CHECK(syncs(P::Fallback));
+      CHECK(syncs(P::Native) == s.nativeWorks);
+    }
+    if (s.feature.id == compat::kAcceptAddress)
+    {
+      CHECK(knowsPeer(P::Automatic));
+      CHECK(knowsPeer(P::Fallback));
+      CHECK(knowsPeer(P::Native) == s.nativeWorks);
+    }
+  }
+  CHECK(EosSyncStatus().GetValue() == compat::kSyncUninitialized);
+
+  // An app's own feature
+  int tests = 0;
+  compat::add({"mine", "", "", [&] { return ++tests, false; }, true});
+  CHECK(compat::choose("mine", [] { return 1; }, [] { return 2; }) == 2);
+  CHECK(compat::provider("mine") == compat::Provider::Fallback && tests == 1);
+  compat::prefer("mine", P::Native);
+  CHECK(compat::provider("mine") == compat::Provider::Native);
+  compat::add({"mine", "", "", [] { return true; }, true});
+  CHECK(compat::provider("mine") == compat::Provider::Native);
+  bool threw = false;
+  try { compat::provider("unknown"); } catch (const std::out_of_range&) { threw = true; }
+  CHECK(threw);
+  return finish("compat");
+}

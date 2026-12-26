@@ -1,0 +1,58 @@
+# Design
+
+## Goals
+- One tested base for apps that read from Eos, first of all Lighting Song Library Manager.
+- EosSyncLib stays as released. Its own code is preferred wherever it works.
+- An app that only reads can't change a show by accident.
+
+**Not goals:** song or cue rules, show files, user interface, Linux (EosSyncLib doesn't support it).
+
+## How it works
+
+```
+app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
+          │
+       Session        whole messages, health checks, reconnecting, read-only rule
+          │
+       Connection     EosSyncLib's EosTcp and OSCStream
+```
+
+`LiveShow` runs EosSyncLib's `EosSyncData` against a stand-in socket, so one connection serves it and everything else.
+
+## Decisions (2026-12-26)
+1. **Connection built on `EosTcp` and `OSCStream`, not the `EosSyncLib` class.** That class drops every message it doesn't
+   use itself. This way all messages and both framings are available without a patch.
+2. **`Reader` instead of the sync for speed.** EosSyncLib reads one target after another. `Reader` has several requests
+   waiting (see 8), never more than 100, and only 1 before Eos 3.3.10 or if the version is unknown, as a precaution.
+3. **Writing is a separate library,** and `Session::send` refuses anything but requests for data.
+4. **EosSyncLib is downloaded at a fixed commit,** so a build doesn't change by itself.
+5. **`LiveShow` overrides `EosOsc::SendPacket`.** The original logs a packet using its framed length and reads past its
+   end. Found with AddressSanitizer at commit 0c4453b; not reported upstream yet.
+6. **C++ only for now.** A plain C interface would be needed before Swift apps such as Glow Tape could use it easily.
+7. **Open source, MIT, copyright Proactive LLC,** developer credit MTLightingDev. EosSyncLib is MIT too, so nothing
+   conflicts.
+8. **The number of waiting requests follows a ping on the same connection.** A fixed 100 gave no more speed than about 5
+   to 10, and made everything else on the connection wait. See `docs/CHANGES-ON-THE-CONSOLE.md`.
+9. **After a change, whole lists are read again.** Eos doesn't name every cue an edit affects, and working it out would mean
+   guessing how Eos tracks.
+
+## Tested (2026-12-26, macOS)
+- All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
+- AddressSanitizer and UndefinedBehaviorSanitizer, with none and with all of the fixes.
+- Windows: everything compiles with MinGW-w64.
+- Nomad 3.3.11.29 on the same Mac: connecting, the version, and reading one small cue list (13 cues) with `eossynckit-list-cues`.
+- The same Nomad with a large show, through a test branch of Lighting Song Library Manager: 2,755 rows (cue lists, event
+  lists, cues, events) were the same as the app's own reader gave, in 17.1 s against 18.4 s. A connection cut during a
+  read, and one that went silent, were both noticed.
+- The same Nomad, changes: 51 edits in scratch lists. What `ChangeTracker` named covered every difference;
+  EosSyncLib's own copy was wrong after 33 of them. `LiveShow` corrected a cue's timecode about half a second after its event
+  was changed or deleted.
+- The same Nomad, slowed down because macOS holds back apps in the background (ping about 80 ms instead of 18): reading
+  247 cue lists made the slowest ping 0.9 s with adaptive pacing and 5.0 s with a fixed 100, in 14.7 s against 13.5 s.
+
+## Not tested yet
+- With real Eos: long macro text (the stand-in console covers it), loading another show, and an Eos version before 3.3.11.
+- Adaptive pacing on a console that is busy running a show, and `maxPerSecond` on an old one. The right limit isn't known.
+- A console over the network.
+- Running on Windows, and compiling with Visual Studio.
+- Console search in this library. The code comes from Lighting Song Library Manager, where it is in use.

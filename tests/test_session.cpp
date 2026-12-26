@@ -1,0 +1,315 @@
+#include "check.h"
+#include "fake_console.h"
+
+#include <eossynckit/change_tracker.h>
+#include <eossynckit/commander.h>
+#include <eossynckit/live_show.h>
+#include <eossynckit/reader.h>
+
+#include <stdexcept>
+
+using namespace eossynckit;
+using End = ReadResult::End;
+constexpr auto CUE = EosTarget::EOS_TARGET_CUE;
+
+static SessionOptions quick(FakeConsole& c)
+{
+  SessionOptions o;
+  o.port = c.start();
+  o.replyMs = 300;
+  o.connectMs = 1000;
+  o.retryMs = {50};
+  return o;
+}
+
+static void reading()
+{
+  FakeConsole console;
+  console.loseEvery = 40;
+  console.knowsEvents = false;
+  Session s(quick(console));
+  CHECK(s.connect() && s.version() == "3.3.11.29");
+  int last = 0;
+  const auto r = Reader(s).read(CUE, 1, [&](int done, int) { last = done; });
+  CHECK(r.ok() && r.rows.size() == 250 && last == 250);
+  for (size_t i = 0; i < r.rows.size(); i++)
+  {
+    const Row& row = r.rows[i];
+    CHECK(row.index == int(i) && row.number == Number::whole(int64_t(i) + 1) && row.uid() == "cue-" + std::to_string(i));
+    CHECK(row.fields.size() == 31 && row.groups.size() == 3 && row.text(27) == (i % 10 ? "" : console.longText));
+  }
+  CHECK(console.maxWaiting > 1 && console.maxWaiting <= 100);
+  CHECK(Reader(s).read(EosTarget::EOS_TARGET_EVENT, 1).end == End::NoAnswer);
+
+  // A change during the read is noticed; one to another list doesn't matter.
+  console.say(Message("/eos/out/notify/cue/2/list/0/2", {1, 5}));
+  CHECK(!Reader(s).read(CUE, 1).changed);
+  console.say(Message("/eos/out/notify/cue/1/list/0/2", {2, 5}));
+  CHECK(Reader(s).read(CUE, 1).changed);
+
+  // Nothing but requests for data gets out.
+  const size_t before = console.received().size();
+  CHECK(!s.send(Message("/eos/cue/1/1/fire")));
+  CHECK(!s.send({Message("/eos/get/version"), Message("/eos/newcmd", {"Go"})}));
+  s.request("/eos/get/version");
+  CHECK(console.received().size() == before + 1);
+  for (const auto& m : console.received())
+    CHECK(isReadRequest(m.path));
+}
+
+static void carefulReading()
+{
+  FakeConsole console;
+  console.cues = 8;
+  console.version = "3.3.9.1";
+  console.loseAlways = 3;
+  Session s(quick(console));
+  CHECK(s.connect());
+  const auto r = Reader(s).read(CUE, 1);
+  CHECK(r.end == End::Partial && r.rows.size() == 7 && r.missing == std::vector<int>{3});
+  CHECK(console.maxWaiting == 1);  // one at a time before 3.3.10
+}
+
+static void manyLists()
+{
+  constexpr auto EVENT = EosTarget::EOS_TARGET_EVENT;
+  FakeConsole console;
+  console.loseCount = 9;
+  SessionOptions o = quick(console);
+  Session s(o);
+  CHECK(s.connect());
+  std::vector<int> lists{30, 30};  // asked for once
+  for (int n = 1; n <= 60; n++)
+    lists.push_back(n);
+  int done = 0, total = 0;
+  const auto all = Reader(s).readLists(EVENT, lists, [&](int d, int t) { done = d, total = t; });
+  CHECK(all.size() == 60 && done == 630 && total == 630);
+  for (const auto& [n, r] : all)
+  {
+    CHECK(r.ok() && r.rows.size() == size_t(n % 3 ? 0 : n));
+    for (size_t i = 0; i < r.rows.size(); i++)
+      CHECK(r.rows[i].uid() == "event-" + std::to_string(n) + "-" + std::to_string(i));
+  }
+  CHECK(console.maxWaiting > 1 && console.maxWaiting <= 100);
+  CHECK(Reader(s).counts(EVENT, {3, 4}) == (std::map<int, int>{{3, 3}, {4, 0}}));
+  CHECK(Reader(s).readLists(EVENT, {}).empty());
+
+  // An Eos that doesn't answer for events must not take one time limit per list.
+  FakeConsole old;
+  old.knowsEvents = false;
+  old.version = "3.3.5.1";
+  Session t(quick(old));
+  CHECK(t.connect());
+  const auto began = Clock::now();
+  const auto none = Reader(t).readLists(EVENT, lists);
+  CHECK(none.size() == 60 && none.at(5).end == End::NoAnswer);
+  CHECK(Clock::now() - began < 3 * std::chrono::milliseconds(t.options().replyMs));
+}
+
+static void throttling()
+{
+  FakeConsole console;
+  console.cues = 20;
+  SessionOptions o = quick(console);
+  o.maxPerSecond = 40;
+  o.replyMs = 100;  // waiting in the queue must not count as silence
+  Session s(o);
+  CHECK(s.connect());
+  const size_t before = console.received().size();
+  auto began = Clock::now();
+  CHECK(Reader(s).read(CUE, 1).ok());
+  CHECK(Clock::now() - began > std::chrono::milliseconds(400));
+  CHECK(console.received().size() == before + 21);  // the count and 20 cues, none asked for twice
+  s.setMaxPerSecond(5);
+  Commander c(s);
+  c.run("Cue 1 Enter");
+  began = Clock::now();
+  for (int i = 0; i < 3; i++)
+    CHECK(c.run("Cue 1 Enter").end == CommandResult::End::Accepted);
+  CHECK(Clock::now() - began > std::chrono::milliseconds(550));
+  s.setMaxPerSecond(0);
+  CHECK(Reader(s).read(CUE, 1).ok());
+}
+
+static void slowConsole()
+{
+  FakeConsole console;
+  console.cues = 60;
+  SessionOptions o = quick(console);
+  o.replyMs = 200;
+  Session s(o);
+  CHECK(s.connect() && s.load() == Load::Normal);
+  console.replyDelay = 25;
+  const size_t before = console.received().size();
+  CHECK(Reader(s).read(CUE, 1).ok());
+  CHECK(s.pingMs() > s.usualPingMs());
+  size_t asked = 0;
+  const auto all = console.received();
+  for (size_t i = before; i < all.size(); i++)
+    asked += all[i].path.find("/index/") != std::string::npos;
+  CHECK(asked == 60);  // slow isn't lost: nothing is asked for twice
+  console.silent = true;
+  for (const auto end = Clock::now() + std::chrono::milliseconds(1800); Clock::now() < end;)
+  {
+    s.send(Message("/eos/get/version"));
+    s.tick(20);
+  }
+  CHECK(s.load() == Load::Overloaded && s.suggestedWindow() == 0);
+}
+
+static void tracking()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  ChangeTracker t(s);
+  CHECK(s.connect() && !t.take(0));
+  CHECK(Reader(s).read(EosTarget::EOS_TARGET_CUELIST).ok());  // teaches it that cue list 1 uses event list 6
+  auto after = [&](const Message& m) {
+    console.say(m);
+    for (const auto end = Clock::now() + std::chrono::milliseconds(100); Clock::now() < end;)
+      s.tick(5);
+    return t.take(0).value_or(Stale{});
+  };
+  auto x = after(Message("/eos/out/notify/event/6/list/0/2", {1, 3}));
+  CHECK(x.eventLists == std::set<int>{6} && x.cueLists == std::set<int>{1} && !x.everything);
+  x = after(Message("/eos/out/notify/event/7/list/0/2", {2, "1-2"}));
+  CHECK(x.eventLists == std::set<int>{7} && x.cueLists.empty());
+  x = after(Message("/eos/out/notify/eventlist/list/0/2", {3, "981-982"}));
+  CHECK((x.eventLists == std::set<int>{981, 982}) && x.types.count(EosTarget::EOS_TARGET_EVENTLIST));
+  x = after(Message("/eos/out/notify/cue/5/list/0/2", {4, 2.5}));
+  CHECK(x.cueLists == std::set<int>{5} && x.eventLists.empty());
+  console.say(Message("/eos/out/notify/macro/list/0/2", {5, 9}));
+  for (const auto end = Clock::now() + std::chrono::milliseconds(100); Clock::now() < end;)
+    s.tick(5);
+  CHECK(t.pending() && !t.take(5000));  // not quiet for long enough
+  CHECK(t.take(50)->types.count(EosTarget::EOS_TARGET_MACRO) && !t.pending());
+  CHECK(after(Message("/eos/out/event/show/loaded")).everything);
+  console.drop = true;
+  for (const auto end = Clock::now() + std::chrono::seconds(4); s.connections() < 2 && Clock::now() < end;)
+    s.tick(5);
+  CHECK(t.pending() && t.take(0)->everything);
+}
+
+static void liveShowFollows()
+{
+  FakeConsole console;
+  console.cues = 5;
+  Session s(quick(console));
+  CHECK(s.connect());
+  LiveShow show(s, {EosTarget::EOS_TARGET_CUELIST, EosTarget::EOS_TARGET_CUE});
+  auto settle = [&] {
+    for (const auto end = Clock::now() + std::chrono::seconds(8); !show.synchronized() && Clock::now() < end;)
+      s.tick(2), show.tick();
+    return show.synchronized();
+  };
+  auto timecode = [&] {
+    const auto& cue = show.data().GetTargetList(CUE, 1)->GetTargets().begin()->second.list.at(0);
+    return cue->GetPropGroups().at("").props.at(25).value;
+  };
+  CHECK(settle() && timecode() == "01:00:00:00");
+  // Eos names only the event, though the cue's timecode changed with it.
+  console.timecode = 2;
+  console.say(Message("/eos/out/notify/event/6/list/0/2", {1, 1}));
+  for (const auto end = Clock::now() + std::chrono::milliseconds(150); Clock::now() < end;)
+    s.tick(2), show.tick();
+  CHECK(!show.synchronized());
+  CHECK(settle() && timecode() == "02:00:00:00");
+}
+
+static void connecting()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  std::vector<State> states;
+  s.onState([&](State x) { states.push_back(x); });
+  CHECK(s.connect());
+  console.drop = true;
+  for (const auto end = Clock::now() + std::chrono::seconds(4); s.connections() < 2 && Clock::now() < end;)
+    s.tick(5);
+  CHECK(s.connected() && s.connections() == 2 && (states == std::vector<State>{State::Connected, State::Lost, State::Connected}));
+  CHECK(Reader(s).count(CUE, 1) == 250);
+  s.close();
+  CHECK(s.state() == State::Closed && !s.send(Message("/eos/get/version")));
+}
+
+static void deadConnection()
+{
+  FakeConsole console;
+  SessionOptions o = quick(console);
+  o.pingMs = 100, o.deadMs = 400, o.retryMs = {};
+  Session s(o);
+  CHECK(s.connect());
+  for (const auto end = Clock::now() + std::chrono::milliseconds(700); Clock::now() < end;)
+    s.tick(5);
+  CHECK(s.connected());  // idle, but it answers pings
+  console.silent = true;
+  for (const auto end = Clock::now() + std::chrono::seconds(2); s.connected() && Clock::now() < end;)
+    s.tick(5);
+  CHECK(s.state() == State::Lost && s.lastError() == "Eos stopped answering.");
+}
+
+static void refusing()
+{
+  FakeConsole notEos;
+  notEos.isEos = false;
+  SessionOptions o = quick(notEos);
+  o.connectMs = 300;
+  Session a(o);
+  CHECK(!a.connect() && a.lastError().find("isn't Eos") != std::string::npos);
+  CHECK(a.connectError() == ConnectError::NotEos);
+  o.port = 1;
+  Session b(o);
+  CHECK(!b.connect() && b.state() == State::Closed);
+}
+
+static void oldFraming()
+{
+  FakeConsole console;
+  console.framing = OSCStream::FRAME_MODE_1_0;
+  SessionOptions o = quick(console);
+  o.framing = Framing::PacketLength;
+  o.host = "localhost";
+  Session s(o);
+  CHECK(s.connect() && Reader(s).read(CUE, 1).ok());
+}
+
+static void commands()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  CHECK(s.connect());
+  Commander c(s);
+  using E = CommandResult::End;
+  auto r = c.run("Cue 1/5 Label %1 Enter", {"A/B \"quoted\""});
+  CHECK(r.end == E::Accepted && r.shown == "LIVE: done #");
+  auto sent = console.received().back();
+  CHECK(sent.path == "/eos/user/90/newcmd" && sent.text(0) == "Cue 1 / 5 Label %1 Enter" && sent.text(1) == "A/B \"quoted\"");
+  CHECK(c.run("Bad Enter").end == E::Rejected);
+  s.request("/eos/get/version");
+  const auto all = console.received();
+  CHECK(all.size() > 1 && all[all.size() - 2].path == "/eos/user/90/newcmd" && all[all.size() - 2].text(0).empty());  // emptied
+  console.silent = true;
+  CHECK(c.run("Cue 1 Enter", {}, 200).end == E::NoAnswer);
+  s.close();
+  CHECK(c.run("Cue 1 Enter").end == E::NotSent);
+  bool threw = false;
+  try { Commander operatorUser(s, 1); } catch (const std::invalid_argument&) { threw = true; }
+  CHECK(threw);
+}
+
+int main()
+{
+  reading();
+  carefulReading();
+  manyLists();
+  throttling();
+  slowConsole();
+  tracking();
+  liveShowFollows();
+  connecting();
+  deadConnection();
+  refusing();
+  oldFraming();
+  commands();
+  return finish("session");
+}

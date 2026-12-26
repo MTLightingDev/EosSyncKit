@@ -1,0 +1,68 @@
+cmake_minimum_required(VERSION 3.20)
+project(EosSyncKit VERSION 0.1.0 LANGUAGES CXX)
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(EOSSYNCKIT_TOP_LEVEL ON)
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+  endif()
+else()
+  set(EOSSYNCKIT_TOP_LEVEL OFF)
+endif()
+option(EOSSYNCKIT_BUILD_TESTS "Build the tests" ${EOSSYNCKIT_TOP_LEVEL})
+option(EOSSYNCKIT_BUILD_TOOLS "Build the command-line tools and examples" ${EOSSYNCKIT_TOP_LEVEL})
+
+if(NOT APPLE AND NOT WIN32)
+  message(FATAL_ERROR "EosSyncLib supports macOS and Windows only, so EosSyncKit does too.")
+endif()
+
+include(cmake/EosSyncLib.cmake)
+find_package(Threads REQUIRED)
+
+function(eossynckit_settings target)
+  target_compile_features(${target} PUBLIC cxx_std_17)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+  endif()
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX)
+  endif()
+endfunction()
+
+# Reading. Nothing in this target can change a show.
+add_library(eossynckit STATIC
+  src/change_tracker.cpp src/changes.cpp src/compat.cpp src/connection.cpp src/discovery.cpp src/live_show.cpp src/message.cpp
+  src/net.cpp src/number.cpp src/packet_joiner.cpp src/reader.cpp src/server.cpp src/session.cpp)
+add_library(EosSyncKit::eossynckit ALIAS eossynckit)
+target_include_directories(eossynckit PUBLIC include PRIVATE src)
+target_link_libraries(eossynckit PUBLIC eossynclib Threads::Threads)
+eossynckit_settings(eossynckit)
+
+# Typing commands on the console. Separate, so that an app that only reads never links it.
+add_library(eossynckit_commands STATIC src/commander.cpp)
+add_library(EosSyncKit::commands ALIAS eossynckit_commands)
+target_link_libraries(eossynckit_commands PUBLIC eossynckit)
+eossynckit_settings(eossynckit_commands)
+
+if(EOSSYNCKIT_BUILD_TOOLS)
+  add_executable(eossynckit-compat tools/compat_report.cpp)
+  target_link_libraries(eossynckit-compat PRIVATE eossynckit)
+  eossynckit_settings(eossynckit-compat)
+  add_executable(eossynckit-list-cues examples/list_cues.cpp)
+  target_link_libraries(eossynckit-list-cues PRIVATE eossynckit)
+  eossynckit_settings(eossynckit-list-cues)
+endif()
+
+if(EOSSYNCKIT_BUILD_TESTS)
+  enable_testing()
+  foreach(suite unit compat session)
+    add_executable(test-${suite} tests/test_${suite}.cpp)
+    target_include_directories(test-${suite} PRIVATE src tests)
+    target_link_libraries(test-${suite} PRIVATE eossynckit eossynckit_commands)
+    eossynckit_settings(test-${suite})
+    add_test(NAME ${suite} COMMAND test-${suite})
+    set_tests_properties(${suite} PROPERTIES TIMEOUT 60)
+  endforeach()
+endif()

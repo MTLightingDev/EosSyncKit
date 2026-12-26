@@ -1,0 +1,22 @@
+# Tests against EosSyncLib's newest code, and says when a fallback is no longer needed. See docs/COMPATIBILITY.md.
+name: Newest EosSyncLib
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DEOSSYNCKIT_EOSSYNCLIB_TAG=master
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+      - name: Which fallbacks are still needed
+        run: |
+          for id in long-list-replies accept-peer-address status-uninitialized-name; do
+            build/eossynckit-compat --expect "$id=fallback" > /dev/null || echo "::warning::EosSyncLib now has $id, so its fallback is no longer needed"
+          done
+          build/eossynckit-compat

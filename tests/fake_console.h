@@ -1,0 +1,192 @@
+// A stand-in for Eos, on this computer only. It knows cue list 1, event lists (every third one has events) and one macro, and can misbehave on request.
+#pragma once
+#include <eossynckit/message.h>
+#include <eossynckit/server.h>
+
+#include <OSCParser.h>
+
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+
+using eossynckit::Message;
+
+class FakeConsole
+{
+public:
+  // Set before start().
+  int cues = 250;
+  std::string version = "3.3.11.29";
+  bool isEos = true;
+  OSCStream::EnumFrameMode framing = OSCStream::FRAME_MODE_1_1;
+  int loseEvery = 0;       // the first request for every n-th cue gets no reply
+  int loseCount = 0;       // the first count of this event list gets no reply
+  bool knowsEvents = true;
+  int loseAlways = -1;     // this cue never gets a reply
+  // Any time.
+  std::atomic<bool> drop{false}, silent{false};
+  std::atomic<int> timecode{1};    // of every cue, in hours
+  std::atomic<int> replyDelay{0};  // milliseconds for each message
+  std::atomic<int> maxWaiting{0}, connections{0};
+  std::string longText = std::string(300, 'x') + "end";
+
+  unsigned short start()
+  {
+    for (m_Port = 42000 + 7 * (static_cast<int>(eossynckit::Clock::now().time_since_epoch().count() / 1000) % 1000); m_Port < 60000; m_Port++)
+    {
+      m_Server = eossynckit::makeTcpServer();
+      if (m_Server->Initialize(m_Log, "127.0.0.1", static_cast<unsigned short>(m_Port)))
+        break;
+    }
+    m_Thread = std::thread([this] { run(); });
+    return static_cast<unsigned short>(m_Port);
+  }
+  ~FakeConsole()
+  {
+    m_Stop = true;
+    if (m_Thread.joinable())
+      m_Thread.join();
+  }
+  void say(const Message& m)
+  {
+    std::lock_guard<std::mutex> l(m_Lock);
+    m_Say.push_back(m);
+  }
+  std::vector<Message> received()  // without pings, which come at any time
+  {
+    std::lock_guard<std::mutex> l(m_Lock);
+    return m_Received;
+  }
+
+private:
+  EosLog m_Log;
+  int m_Port = 0;
+  std::unique_ptr<EosTcpServer> m_Server;
+  std::thread m_Thread;
+  std::atomic<bool> m_Stop{false};
+  std::mutex m_Lock;
+  std::vector<Message> m_Say, m_Received;
+  std::set<int> m_Lost;
+  std::string m_Out;
+
+  void put(const Message& m)
+  {
+    const std::string p = m.encode();
+    size_t size = p.size();
+    std::unique_ptr<char[]> f(OSCStream::CreateFrame(framing, p.data(), size));
+    m_Out.append(f.get(), size);
+  }
+  // A reply in packets of `each` values.
+  void put(const std::string& target, const std::vector<eossynckit::Value>& v, size_t each = 100)
+  {
+    for (size_t i = 0; i < v.size(); i += each)
+      put(Message(target + "/list/" + std::to_string(i) + "/" + std::to_string(v.size()),
+                  {v.begin() + static_cast<std::ptrdiff_t>(i), v.begin() + static_cast<std::ptrdiff_t>(std::min(v.size(), i + each))}));
+  }
+  void cue(int i, int index)
+  {
+    const std::string at = "/eos/out/get/cue/1/" + std::to_string(i + 1) + "/0", uid = "cue-" + std::to_string(i);
+    std::vector<eossynckit::Value> v(31, "");
+    v[0] = index, v[1] = uid, v[2] = "Cue label " + std::to_string(i + 1), v[27] = i % 10 == 0 ? longText : "", v[30] = "last";
+    v[25] = "0" + std::to_string(timecode) + ":00:00:00";
+    put(at, v, i % 10 == 0 ? 27 : 100);
+    for (const char* g : {"fx", "links", "actions"})
+      put(at + "/" + g, {index, uid});
+  }
+  void answer(const Message& m)
+  {
+    const auto s = eossynckit::splitPath(m.path);
+    if (m.path == "/eos/ping" && isEos)
+      put(Message("/eos/out/ping", m.args));
+    else if (m.path == "/eos/get/version")
+      put(Message("/eos/out/get/version", {version}));
+    else if (m.path == "/eos/get/cue/1/count")
+      put(Message("/eos/out/get/cue/1/count", {cues}));
+    else if (m.path == "/eos/get/cuelist/count" || m.path == "/eos/get/macro/count")
+      put(Message("/eos/out/get/" + s[2] + "/count", {1}));
+    else if (m.path == "/eos/get/cuelist/index/0")
+    {
+      put("/eos/out/get/cuelist/1", {0, "list-1", "Main", "", "", "", "", "", "", "", "", 6, ""});
+      put("/eos/out/get/cuelist/1/links", {0, "list-1"});
+    }
+    else if (m.path == "/eos/get/macro/index/0")
+    {
+      put("/eos/out/get/macro/7", {0, "macro-7", "Long", "mode"}, 3);
+      put("/eos/out/get/macro/7/text", {0, "macro-7", "first", "second", "third"}, 3);
+    }
+    else if (m.path.rfind("/eos/get/event/", 0) == 0)
+    {
+      const int n = std::atoi(s[3].c_str()), events = n % 3 ? 0 : n;
+      if (!knowsEvents)
+        return;
+      if (s[4] == "count" && n == loseCount)
+        loseCount = 0;
+      else if (s[4] == "count")
+        put(Message("/eos/out/get/event/" + s[3] + "/count", {events}));
+      else if (const int i = std::atoi(s[5].c_str()); s[4] == "index" && i < events)
+        put("/eos/out/get/event/" + s[3] + "/" + std::to_string(i + 1), {i, "event-" + s[3] + "-" + std::to_string(i), "Label"});
+    }
+    else if (m.path.rfind("/eos/get/cue/1/index/", 0) == 0)
+    {
+      const int i = std::atoi(s[5].c_str());
+      if (i == loseAlways || (loseEvery && i % loseEvery == 0 && m_Lost.insert(i).second))
+        return;
+      cue(i, i);
+    }
+    else if (s.size() == 4 && s[1] == "user" && s[3] == "newcmd" && !m.text(0).empty())
+    {
+      const std::string echo = "/eos/out/user/" + s[2] + "/cmd";
+      put(Message(echo, {"LIVE: " + m.text(0), 0}));
+      put(Message(echo, {m.text(0).find("Bad") == std::string::npos ? "LIVE: done #" : "LIVE: Error: Syntax Error", m.text(0).find("Bad") == std::string::npos ? 0 : 1}));
+    }
+  }
+  void run()
+  {
+    while (!m_Stop)
+    {
+      auto client = eossynckit::accept(*m_Server, m_Log, 20);
+      if (!client.tcp)
+        continue;
+      ++connections;
+      OSCStream in(framing);
+      while (!m_Stop && !drop && client.tcp->GetConnectState() == EosTcp::CONNECT_CONNECTED)
+      {
+        size_t size = 0;
+        if (const char* d = client.tcp->Recv(m_Log, 2, size); d && size)
+          in.Add(d, size);
+        int waiting = 0;
+        while (true)
+        {
+          std::unique_ptr<char[]> f(in.GetNextFrame(size));
+          if (!f)
+            break;
+          const auto m = size ? Message::decode(std::string(f.get(), size)) : std::nullopt;
+          if (!m)
+            continue;
+          if (m->path.find("/index/") != std::string::npos)
+            maxWaiting = std::max(maxWaiting.load(), ++waiting);
+          if (replyDelay)
+            std::this_thread::sleep_for(std::chrono::milliseconds(replyDelay));
+          std::lock_guard<std::mutex> l(m_Lock);
+          if (m->path != "/eos/ping")
+            m_Received.push_back(*m);
+          if (!silent)
+            answer(*m);
+        }
+        {
+          std::lock_guard<std::mutex> l(m_Lock);
+          for (const auto& m : m_Say)
+            put(m);
+          m_Say.clear();
+        }
+        if (!m_Out.empty())
+          client.tcp->Send(m_Log, m_Out.data(), m_Out.size());
+        m_Out.clear();
+      }
+      client.tcp->Shutdown();
+      drop = false;
+    }
+  }
+};
