@@ -55,6 +55,11 @@ public:
     std::lock_guard<std::mutex> l(m_Lock);
     m_Say.push_back(m);
   }
+  void sayRaw(const std::string& packet)
+  {
+    std::lock_guard<std::mutex> l(m_Lock);
+    m_SayRaw.push_back(packet);
+  }
   std::vector<Message> received()  // without pings, which come at any time
   {
     std::lock_guard<std::mutex> l(m_Lock);
@@ -69,12 +74,13 @@ private:
   std::atomic<bool> m_Stop{false};
   std::mutex m_Lock;
   std::vector<Message> m_Say, m_Received;
+  std::vector<std::string> m_SayRaw;
   std::set<int> m_Lost;
   std::string m_Out;
 
-  void put(const Message& m)
+  void put(const Message& m) { putRaw(m.encode()); }
+  void putRaw(const std::string& p)
   {
-    const std::string p = m.encode();
     size_t size = p.size();
     std::unique_ptr<char[]> f(OSCStream::CreateFrame(framing, p.data(), size));
     m_Out.append(f.get(), size);
@@ -180,6 +186,9 @@ private:
         }
         {
           std::lock_guard<std::mutex> l(m_Lock);
+          for (const auto& p : m_SayRaw)
+            putRaw(p);
+          m_SayRaw.clear();
           for (const auto& m : m_Say)
             put(m);
           m_Say.clear();

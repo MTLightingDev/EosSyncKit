@@ -283,6 +283,24 @@ static void refusing()
   CHECK(!b.connect() && b.state() == State::Closed);
 }
 
+static void damagedMessages()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  int warnings = 0, late = 0;
+  s.onLog([&](LogLevel l, const std::string& text) { warnings += l == LogLevel::Warning && text == "Ignored a damaged message."; });
+  s.addHandler([&](const Message& m) { late += m.path == "/eos/out/event/late"; });
+  CHECK(s.connect());
+  LiveShow live(s, {EosTarget::EOS_TARGET_MACRO});  // gives packets to EosSyncLib itself
+  // A blob that says it is far longer than the packet, then a number after it.
+  for (const std::string& path : {std::string("/eos/out/get/macro/7/list/0/4\0\0\0", 32), std::string("/eos/out/event\0\0", 16)})
+    console.sayRaw(path + std::string(",bf\0\x10\0\0\0abcd\1\1\1\1", 16));
+  console.say(Message("/eos/out/event/late"));
+  for (const auto end = Clock::now() + std::chrono::seconds(3); !(late && live.synchronized()) && Clock::now() < end;)
+    s.tick(5), live.tick();
+  CHECK(warnings == 2 && late == 1 && live.synchronized() && s.connected());
+}
+
 static void oldFraming()
 {
   FakeConsole console;
@@ -331,6 +349,7 @@ int main()
   connecting();
   deadConnection();
   refusing();
+  damagedMessages();
   oldFraming();
   commands();
   return finish("session");

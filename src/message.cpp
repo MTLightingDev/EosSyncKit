@@ -1,5 +1,7 @@
 #include "eossynckit/message.h"
 
+#include "packet_check.h"
+
 #include <OSCParser.h>
 
 #include <cmath>
@@ -98,7 +100,7 @@ std::string Message::encode() const
 std::optional<Message> Message::decode(const std::string& packet)
 {
   const size_t end = packet.find('\0');
-  if (packet.empty() || packet[0] != '/' || end == std::string::npos)
+  if (packet.empty() || packet[0] != '/' || end == std::string::npos || !isSafeToParse(packet))
     return std::nullopt;
   Message m(packet.substr(0, end));
   if (end + 1 >= packet.size())

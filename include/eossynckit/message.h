@@ -46,7 +46,7 @@ struct Message
   std::string text(size_t i) const { return i < args.size() ? args[i].text() : std::string(); }
 
   std::string encode() const;                                       // an OSC packet, without framing
-  static std::optional<Message> decode(const std::string& packet);  // nullopt if it is not a message
+  static std::optional<Message> decode(const std::string& packet);  // nullopt if it is not a message, or is damaged
 };
 
 // "/eos/out/get/cue/1/5" -> {"eos", "out", "get", "cue", "1", "5"}
