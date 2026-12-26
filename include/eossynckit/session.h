@@ -73,6 +73,7 @@ public:
   const std::string& lastError() const;
   ConnectError connectError() const;  // of the last connect()
   const std::string& version() const;  // such as "3.3.11.29"; "" if Eos didn't say
+  const std::string& showName() const;  // as Eos last gave it; can take some seconds after connecting. "(untitled)": never saved
   int connections() const;             // how many times it has connected. After a change, read again
   const SessionOptions& options() const;
 

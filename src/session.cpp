@@ -16,13 +16,22 @@ namespace eossynckit {
 
 using std::chrono::milliseconds;
 
+namespace {
+// "C:/Shows/Main.esf3d" -> "Main"
+std::string fileStem(std::string path)
+{
+  path.erase(0, path.find_last_of("/\\") + 1);
+  return path.substr(0, path.rfind('.'));
+}
+}  // namespace
+
 struct Session::Impl
 {
   SessionOptions opt;
   std::unique_ptr<Connection> link;
   PacketJoiner joiner;
   State state = State::Closed;
-  std::string error, version;
+  std::string error, version, showName;
   ConnectError connectError = ConnectError::None;
   Clock::time_point heard, retryAt;
   Pacer pacer{0, true};
@@ -111,6 +120,12 @@ struct Session::Impl
       msg->arrived = now;
       if (msg->path == "/eos/out/ping")
         pacer.answered(now);
+      if (msg->path == "/eos/out/show/name")
+        showName = msg->text(0);
+      else if (msg->path == "/eos/out/event/show/cleared")
+        showName = "(untitled)";  // in case Eos doesn't give the name again
+      else if (msg->path == "/eos/out/event/show/loaded" && !msg->text(0).empty())
+        showName = fileStem(msg->text(0));
       const auto all = handlers;
       for (const auto& [id, f] : all)
         if (handlers.count(id))
@@ -131,6 +146,7 @@ State Session::state() const { return m->state; }
 const std::string& Session::lastError() const { return m->error; }
 ConnectError Session::connectError() const { return m->connectError; }
 const std::string& Session::version() const { return m->version; }
+const std::string& Session::showName() const { return m->showName; }
 int Session::connections() const { return m->connections; }
 const SessionOptions& Session::options() const { return m->opt; }
 bool Session::cancelled() const { return m->opt.cancel && *m->opt.cancel; }
@@ -152,6 +168,7 @@ bool Session::connect()
   m->joiner.clear();
   m->queue.clear();
   m->pacer.reset();
+  m->showName.clear();
   m->link = std::make_unique<Connection>(m->opt.framing);
   if (!m->link->open(ip, m->opt.port, m->opt.connectMs, m->opt.cancel))
     return fail(ConnectError::NoAnswer, "Nothing answered at " + m->opt.host + ", port " + std::to_string(m->opt.port) + ".");

@@ -70,6 +70,43 @@ static void carefulReading()
   CHECK(console.maxWaiting == 1);  // one at a time before 3.3.10
 }
 
+static void lostCount()
+{
+  FakeConsole console;
+  console.cues = 8;
+  console.loseCueCounts = 1;
+  Session s(quick(console));
+  CHECK(s.connect());
+  CHECK(Reader(s).read(CUE, 1).ok());  // asked again
+  console.loseCueCounts = 1;
+  CHECK(Reader(s).count(CUE, 1) == 8);
+  console.loseCueCounts = 9;
+  CHECK(!Reader(s).count(CUE, 1));
+}
+
+static void anotherShow()
+{
+  FakeConsole console;
+  console.loadAt = 20;
+  console.replyDelay = 2;
+  Session s(quick(console));
+  CHECK(s.connect() && s.showName() == "Main");
+  const auto r = Reader(s).read(CUE, 1);
+  CHECK(r.end == End::OtherShow && !r.ok() && r.changed && r.rows.empty() && s.showName() == "Other");
+  size_t asked = 0;
+  for (const auto& m : console.received())
+    asked += m.path.find("/index/") != std::string::npos;
+  CHECK(asked < 250);  // it stopped early
+  // Nothing about the old show is still on its way.
+  int late = 0;
+  const int id = s.addHandler([&](const Message& m) { late += m.path.rfind("/eos/out/get/", 0) == 0; });
+  for (const auto end = Clock::now() + std::chrono::milliseconds(200); Clock::now() < end;)
+    s.tick(5);
+  s.removeHandler(id);
+  CHECK(late == 0);
+  CHECK(Reader(s).read(CUE, 1).ok());
+}
+
 static void manyLists()
 {
   constexpr auto EVENT = EosTarget::EOS_TARGET_EVENT;
@@ -336,10 +373,123 @@ static void commands()
   CHECK(threw);
 }
 
+static void journalAndLabels()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  CHECK(s.connect());
+  Commander c(s);
+  std::vector<std::pair<Write::Stage, std::string>> seen;
+  size_t sentBefore = 0;
+  c.onWrite([&](const Write& w) {
+    if (w.stage == Write::Stage::Sending)
+      sentBefore = console.received().size();
+    seen.push_back({w.stage, w.text});
+  });
+  using S = Write::Stage;
+  const size_t start = console.received().size();
+  c.run("Cue 1/5 Enter");
+  CHECK(sentBefore == start);  // told before it went out
+  c.run("Bad Enter");
+  CHECK(c.setCueLabel(1, *Number::parse("5.5"), "A/B") && c.setCueListLabel(1, "Songs"));
+  s.request("/eos/get/version");
+  CHECK((seen == decltype(seen){{S::Sending, "Cue 1 / 5 Enter"}, {S::Accepted, "Cue 1 / 5 Enter"}, {S::Sending, "Bad Enter"}, {S::Rejected, "Bad Enter"},
+                                {S::Sending, "/eos/set/cue/1/5.5/label"}, {S::Sent, "/eos/set/cue/1/5.5/label"},
+                                {S::Sending, "/eos/set/cuelist/1/label"}, {S::Sent, "/eos/set/cuelist/1/label"}}));
+  const auto all = console.received();
+  CHECK(all.size() > 2 && all[all.size() - 3].path == "/eos/set/cue/1/5.5/label" && all[all.size() - 3].text(0) == "A/B");
+  CHECK(!s.send(Message("/eos/set/cue/1/5/label", {"x"})));  // still not through a Session
+
+  // A journal that can't be written stops the command.
+  c.onWrite([](const Write&) { throw std::runtime_error("disk full"); });
+  const size_t before = console.received().size();
+  bool threw = false;
+  try { c.run("Cue 1 Enter"); } catch (const std::runtime_error&) { threw = true; }
+  s.request("/eos/get/version");
+  CHECK(threw && console.received().size() == before + 1);
+  c.onWrite({});
+
+  c.setSettleMs(500);
+  const auto began = Clock::now();
+  CHECK(c.run("Cue 1 Enter").end == CommandResult::End::Accepted && Clock::now() - began >= std::chrono::milliseconds(500));
+  s.close();
+  CHECK(!c.setCueListLabel(1, "x"));
+}
+
+static size_t presses(FakeConsole& console)
+{
+  size_t n = 0;
+  for (const auto& m : console.received())
+    n += m.path.find("/key/") != std::string::npos;
+  return n;
+}
+
+static void saving()
+{
+  using E = SaveResult::End;
+  FakeConsole console;
+  std::atomic<bool> cancel{false};
+  SessionOptions o = quick(console);
+  o.cancel = &cancel;
+  Session s(o);
+  CHECK(s.connect());
+  Commander c(s);
+  const auto r = c.save();
+  CHECK(r.end == E::Saved && r.error.empty() && r.path == "/shows/Main 2026-01-01 00-00-01.esf3d" && console.saved == 1 && presses(console) == 4);
+  // Eos never confirms, and the app gives up halfway. Shift is let go all the same.
+  console.saves = false;
+  CHECK(c.save(200).end == E::Unconfirmed);
+  c.onWrite([&](const Write&) { cancel = true; });
+  CHECK(c.save(200).end == E::Unconfirmed);
+  cancel = false;
+  CHECK(s.request("/eos/get/version") && presses(console) == 12);
+  std::vector<std::string> keys;
+  for (const auto& m : console.received())
+    if (m.path.find("/key/") != std::string::npos)
+      keys.push_back(splitPath(m.path)[4] + (m.args[0].truthy() ? " down" : " up"));
+  CHECK((std::vector<std::string>(keys.end() - 4, keys.end()) == std::vector<std::string>{"shift down", "update down", "update up", "shift up"}));
+  c.onWrite({});
+  // A show that was never saved: no key is pressed.
+  console.say(Message("/eos/out/event/show/cleared"));
+  for (int i = 0; i < 100 && s.showName() != "(untitled)"; i++)
+    s.tick(5);
+  CHECK(c.save().end == E::NotSent && presses(console) == 12);
+
+  FakeConsole old;
+  old.tellsPath = false;
+  Session t(quick(old));
+  CHECK(t.connect());
+  const auto q = Commander(t).save();
+  CHECK(q.end == E::Saved && q.path.empty() && q.error.empty());
+
+  const std::string was = "/a/Show 2026-12-21 22-00-00.esf3d";
+  CHECK(savedFileProblem(was, "/a/Show.esf3d", "/a/Show 2026-12-21 22-32-34.esf3d").empty());
+  CHECK(!savedFileProblem(was, "/a/Show.esf3d", was).empty() && !savedFileProblem(was, "/a/Show.esf3d", "/a/Other 2026-12-21 22-32-34.esf3d").empty());
+}
+
+static void undoAndBlind()
+{
+  using E = CommandResult::End;
+  FakeConsole console;
+  Session s(quick(console));
+  CHECK(s.connect());
+  Commander c(s);
+  CHECK(c.undo().end == E::Accepted);
+  CHECK(c.undo().end == E::Rejected);  // nothing left to undo
+  CHECK(c.setBlind(true).end == E::Accepted && c.setBlind(false).end == E::Accepted);
+  console.silent = true;
+  const size_t before = presses(console);
+  CHECK(c.undo(200).end == E::NoAnswer);
+  CHECK(presses(console) == before + 2);  // Undo, but not Enter
+  CHECK(c.setBlind(true, 200).end == E::NoAnswer);
+}
+
 int main()
 {
   reading();
   carefulReading();
+  lostCount();
+  anotherShow();
   manyLists();
   throttling();
   slowConsole();
@@ -352,5 +502,8 @@ int main()
   damagedMessages();
   oldFraming();
   commands();
+  journalAndLabels();
+  saving();
+  undoAndBlind();
   return finish("session");
 }

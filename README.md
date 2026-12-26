@@ -49,7 +49,7 @@ is one more dependency.
 | `LiveShow` | EosSyncLib's own live copy of the show, fed by a `Session` |
 | `findConsoles` | Finds consoles on the network |
 | `compat` | Fixes EosSyncLib doesn't have yet, used only while it lacks them |
-| `Commander` | Types commands on the console. **Can change a show.** A separate library, so apps that only read never include it |
+| `Commander` | Types commands, sets labels, saves, and reports each write for a journal. **Can change a show.** A separate library, so apps that only read never include it |
 
 macOS and Windows, like EosSyncLib. Version 0.1: the API can still change.
 
@@ -90,7 +90,9 @@ while (running)
 - For many cue or event lists, use `Reader::readLists`, not `read` in a loop: Eos takes a moment for every question.
 - For an old or busy console, set `options.maxPerSecond` (commands count too) or `options.readWindow`. Without them,
   `Reader` still slows down by itself when Eos does. `session.load()` tells you when to leave out what can wait.
-- `ReadResult::ok()` is false if the list changed while it was read. Read it again.
+- `ReadResult::ok()` is false if the list changed while it was read. Read it again. A read stops early, with
+  `End::OtherShow`, if another show is loaded meanwhile.
+- To put an interrupted run back, write a journal to disk from `Commander::onWrite`: it is called before anything is sent.
 - After `connections()` goes up, the show may be a different one. Read everything again.
 
 ## EosSyncLib and its fixes
