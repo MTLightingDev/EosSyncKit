@@ -23,6 +23,12 @@ public:
   OSCStream::EnumFrameMode framing = OSCStream::FRAME_MODE_1_1;
   int loseEvery = 0;       // the first request for every n-th cue gets no reply
   int loseCount = 0;       // the first count of this event list gets no reply
+  int loseCueCounts = 0;   // the first so many counts of cue list 1 get no reply
+  int loadAt = -1;         // another show is loaded when this cue is asked for the first time. Replies to earlier requests still follow
+  std::string showName = "Main";
+  bool saves = true, tellsPath = true;
+  int undoSteps = 1;
+  std::atomic<int> saved{0};  // how many times
   bool knowsEvents = true;
   int loseAlways = -1;     // this cue never gets a reply
   // Any time.
@@ -77,6 +83,7 @@ private:
   std::vector<std::string> m_SayRaw;
   std::set<int> m_Lost;
   std::string m_Out;
+  bool m_Shift = false;
 
   void put(const Message& m) { putRaw(m.encode()); }
   void putRaw(const std::string& p)
@@ -102,6 +109,22 @@ private:
     for (const char* g : {"fx", "links", "actions"})
       put(at + "/" + g, {index, uid});
   }
+  std::string path() const { return "/shows/" + showName + (saved ? " 2026-01-01 00-00-0" + std::to_string(saved) : "") + ".esf3d"; }
+  void key(const std::string& user, const std::string& name, const Message& m)
+  {
+    const std::string echo = "/eos/out/user/" + user + "/cmd";
+    const bool down = m.args.empty() || m.args[0].truthy();
+    if (name == "shift")
+      m_Shift = down;
+    else if (name == "update" && down && m_Shift && saves)
+      ++saved, put(Message("/eos/out/event/show/saved", {"/shows/" + showName + ".esf3d"}));
+    else if (name == "undo" && down)
+      put(Message(echo, {"LIVE: Undo", 0}));
+    else if (name == "enter" && down)
+      put(undoSteps-- > 0 ? Message(echo, {"LIVE: Undo #", 0}) : Message(echo, {"LIVE: Not able to undo event", 0}));
+    else if (name == "blind" || name == "live")
+      put(Message(echo, {name == "blind" ? "BLIND: " : "LIVE: ", 0}));
+  }
   void answer(const Message& m)
   {
     const auto s = eossynckit::splitPath(m.path);
@@ -109,6 +132,12 @@ private:
       put(Message("/eos/out/ping", m.args));
     else if (m.path == "/eos/get/version")
       put(Message("/eos/out/get/version", {version}));
+    else if (m.path == "/eos/get/show/path" && tellsPath)
+      put(Message("/eos/out/get/show/path", {path()}));
+    else if (s.size() == 5 && s[1] == "user" && s[3] == "key")
+      key(s[2], s[4], m);
+    else if (m.path == "/eos/get/cue/1/count" && loseCueCounts > 0)
+      --loseCueCounts;
     else if (m.path == "/eos/get/cue/1/count")
       put(Message("/eos/out/get/cue/1/count", {cues}));
     else if (m.path == "/eos/get/cuelist/count" || m.path == "/eos/get/macro/count")
@@ -138,6 +167,8 @@ private:
     else if (m.path.rfind("/eos/get/cue/1/index/", 0) == 0)
     {
       const int i = std::atoi(s[5].c_str());
+      if (i == loadAt)
+        loadAt = -1, put(Message("/eos/out/event/show/loaded", {"/shows/Other.esf3d"}));
       if (i == loseAlways || (loseEvery && i % loseEvery == 0 && m_Lost.insert(i).second))
         return;
       cue(i, i);
@@ -158,6 +189,9 @@ private:
         continue;
       ++connections;
       OSCStream in(framing);
+      m_Shift = false;
+      if (isEos)
+        put(Message("/eos/out/show/name", {showName}));
       while (!m_Stop && !drop && client.tcp->GetConnectState() == EosTcp::CONNECT_CONNECTED)
       {
         size_t size = 0;

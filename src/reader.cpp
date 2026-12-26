@@ -18,13 +18,14 @@ std::string where(EosTarget::EnumEosTargetType type, int list)
   return s;
 }
 
+bool isOtherShow(const Message& m) { return m.path == "/eos/out/event/show/loaded" || m.path == "/eos/out/event/show/cleared"; }
+
 }  // namespace
 
 std::optional<int> Reader::count(Type type, int list)
 {
-  const auto r = m_S.request("/eos/get/" + where(type, list) + "/count", m_S.options().replyMs);
-  const auto n = r && !r->args.empty() ? r->args[0].integer() : std::nullopt;
-  return n && *n >= 0 && *n <= 1000000 ? std::optional<int>(static_cast<int>(*n)) : std::nullopt;
+  const auto n = counts(type, {list});
+  return n.empty() ? std::nullopt : std::optional<int>(n.begin()->second);
 }
 
 // Requests that go out together. A handler marks the ones that were answered.
@@ -34,6 +35,7 @@ struct Reader::Batch
   std::vector<bool> have;
   int got = 0;
   Clock::time_point last = Clock::now();
+  std::optional<Clock::time_point> otherShow;  // when another show was loaded: the rest would be about that one
   void add(std::string request) { requests.push_back(std::move(request)), have.push_back(false); }
   void answered(size_t i)
   {
@@ -48,7 +50,11 @@ void Reader::ask(Batch& b, int rounds, const Progress& progress)
 {
   const SessionOptions& opt = m_S.options();
   const int count = static_cast<int>(b.requests.size());
-  auto going = [&] { return b.got < count && m_S.connected() && !m_S.cancelled(); };
+  const int id = m_S.addHandler([&](const Message& m) {
+    if (isOtherShow(m))
+      b.otherShow = Clock::now();
+  });
+  auto going = [&] { return b.got < count && !b.otherShow && m_S.connected() && !m_S.cancelled(); };
   int shown = -1;
   for (int round = 0; round < rounds && going(); round++)
   {
@@ -78,7 +84,13 @@ void Reader::ask(Batch& b, int rounds, const Progress& progress)
       if (Clock::now() - b.last > milliseconds(opt.replyMs) && m_S.caughtUpSince(b.last))
       {
         if (!b.got)
-          return;  // Eos doesn't know this request, so the rest would only wait as long again
+        {
+          // Most likely Eos doesn't know this request, so the rest would only wait as long again. Try once more, in case
+          // the reply was lost.
+          if (round > 0)
+            rounds = 0;
+          break;
+        }
         if (sent == missing.size())
           break;
         givenUp = static_cast<int>(sent) - (b.got - before);  // don't let a lost reply hold up the rest
@@ -86,6 +98,15 @@ void Reader::ask(Batch& b, int rounds, const Progress& progress)
       }
     }
   }
+  m_S.removeHandler(id);
+}
+
+// Replies about the old show can still be on their way. Eos answers in order, so once it answers a ping sent after the
+// last request, they have all come, and can't be taken for the next read's.
+void Reader::leaveOldShow(Clock::time_point since)
+{
+  while (m_S.connected() && !m_S.cancelled() && (m_S.queued() || !m_S.caughtUpSince(since)))
+    m_S.pump(5);
 }
 
 std::map<int, int> Reader::counts(Type type, const std::vector<int>& lists)
@@ -105,6 +126,11 @@ std::map<int, int> Reader::counts(Type type, const std::vector<int>& lists)
     b.answered(w->second.first);
   });
   ask(b, 2);
+  if (b.otherShow)
+  {
+    leaveOldShow(*b.otherShow);
+    out.clear();
+  }
   m_S.removeHandler(id);
   return out;
 }
@@ -138,9 +164,12 @@ std::map<int, ReadResult> Reader::readLists(Type type, const std::vector<int>& l
     if (const auto c = parseChange(m); c && c->type == type)
       if (const auto r = out.find(hasLists ? c->list : 0); r != out.end())
         r->second.changed = true;
-    if (m.path == "/eos/out/event/show/loaded" || m.path == "/eos/out/event/show/cleared")
+    if (isOtherShow(m))
+    {
+      b.otherShow = Clock::now();
       for (auto& [n, r] : out)
         r.changed = true;
+    }
     if (m.path.compare(0, prefix.size(), prefix) != 0 || m.args.empty())
       return;
     // [<list>/]<number>[/<part>][/<group>...]/list/0/<total>
@@ -184,7 +213,8 @@ std::map<int, ReadResult> Reader::readLists(Type type, const std::vector<int>& l
     for (int i = 0; i < count; i++)
       b.add("/eos/get/" + where(type, n) + "/index/" + std::to_string(i));
   }
-  ask(b, 4, progress);
+  if (!b.otherShow)
+    ask(b, 4, progress);
 
   // Links, actions and so on come right after their row. EosSyncLib knows which kinds each type has.
   EosTarget::PROP_GROUPS expected;
@@ -203,14 +233,21 @@ std::map<int, ReadResult> Reader::readLists(Type type, const std::vector<int>& l
     return true;
   };
   b.last = Clock::now();
-  while (b.got && m_S.connected() && !m_S.cancelled() && !complete() && (Clock::now() - b.last < milliseconds(200) || !m_S.caughtUpSince(b.last)))
+  while (b.got && !b.otherShow && m_S.connected() && !m_S.cancelled() && !complete() && (Clock::now() - b.last < milliseconds(200) || !m_S.caughtUpSince(b.last)))
     m_S.pump(10);
+  if (b.otherShow)
+    leaveOldShow(*b.otherShow);
   m_S.removeHandler(id);
 
   const bool lost = !m_S.connected() || m_S.cancelled();
   for (auto& [n, l] : all)
   {
     ReadResult& r = out[n];
+    if (b.otherShow)
+    {
+      r.end = lost ? ReadResult::End::Lost : ReadResult::End::OtherShow;
+      continue;
+    }
     for (size_t i = 0; i < l.rows.size(); i++)
       if (l.rows[i])
       {

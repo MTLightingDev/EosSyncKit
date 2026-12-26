@@ -28,7 +28,8 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 4. **EosSyncLib is downloaded at a fixed commit,** so a build doesn't change by itself.
 5. **`LiveShow` overrides `EosOsc::SendPacket`.** The original logs a packet using its framed length and reads past its
    end. Found with AddressSanitizer at commit 0c4453b; not reported upstream yet.
-6. **C++ only for now.** A plain C interface would be needed before Swift apps such as Glow Tape could use it easily.
+6. **No C or Swift interface here for now.** Swift can't use `Session` directly (checked with Swift 6.4), so Glow Tape has
+   a small C interface of its own for the parts it uses. A shared one can wait for a second Swift app.
 7. **Open source, MIT, copyright Proactive LLC,** developer credit MTLightingDev. EosSyncLib is MIT too, so nothing
    conflicts.
 8. **The number of waiting requests follows a ping on the same connection.** A fixed 100 gave no more speed than about 5
@@ -38,6 +39,14 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 10. **Packets are checked before EosSyncLib parses them** (`src/packet_check.h`). `OSCArgument` trusts a blob's length and
    that text has an end, so a damaged packet makes it read outside the packet and can crash the app. Such a message is
    ignored, with a warning in the log. Found with random damage at commit 0c4453b; not reported upstream yet.
+11. **A read stops when another show is loaded,** and waits until the replies about the old one have passed, so the next read
+    can't take them for its own. A read that gets no answer at all is tried twice, because the one reply that says how
+    many there are can be lost. Both were first written in Glow Tape.
+12. **`Commander` has a function for each kind of write** (labels, save, undo, Blind), taken from Lighting Song Library
+    Manager, and no way to send any other message. A save presses Shift, so it always lets go again, even when cancelled. It
+    refuses if the show was never saved, because Eos would open a window in front of the operator.
+13. **`Commander::onWrite` runs before anything is sent.** If it throws, nothing is sent, so a journal that can't be written
+    stops the run.
 
 ## Tested (2026-12-26, macOS)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -53,9 +62,16 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 - The same Nomad, slowed down because macOS holds back apps in the background (ping about 80 ms instead of 18): reading
   247 cue lists made the slowest ping 0.9 s with adaptive pacing and 5.0 s with a fixed 100, in 14.7 s against 13.5 s.
 
+- Built against Lighting Song Library Manager's patched copy of EosSyncLib as well: all tests pass, so the app can move to the kit
+  first and drop its copy later.
+- Glow Tape's own tests, with its two workarounds removed.
+- Console search found Nomad on the same Mac.
+
 ## Not tested yet
+- `Commander`'s labels, save, undo and Blind with real Eos. The same messages are in use in Lighting Song Library Manager.
+- Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
 - With real Eos: long macro text (the stand-in console covers it), loading another show, and an Eos version before 3.3.11.
 - Adaptive pacing on a console that is busy running a show, and `maxPerSecond` on an old one. The right limit isn't known.
 - A console over the network.
 - Running on Windows, and compiling with Visual Studio.
-- Console search in this library. The code comes from Lighting Song Library Manager, where it is in use.
+- Console search for a real console, or on Windows. The code comes from Lighting Song Library Manager, where it is in use.

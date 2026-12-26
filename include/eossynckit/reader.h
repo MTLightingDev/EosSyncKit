@@ -30,7 +30,8 @@ struct ReadResult
     Complete,
     NoAnswer,  // Eos never said how many there are. Eos 3.3.5 does this for events
     Partial,   // some replies never came: see `missing`
-    Lost       // the connection broke, or the read was cancelled
+    Lost,      // the connection broke, or the read was cancelled
+    OtherShow  // another show was loaded, or this one cleared, meanwhile. There are no rows: read everything again
   };
   End end = End::NoAnswer;
   bool changed = false;  // Eos reported a change to this list, or loaded a show, meanwhile: read it again
@@ -46,6 +47,7 @@ public:
   using Type = EosTarget::EnumEosTargetType;
   using Progress = std::function<void(int done, int total)>;
 
+  // A read that gets no answer at all is tried twice.
   // `list` is needed for cues and events only.
   std::optional<int> count(Type type, int list = 0);
   ReadResult read(Type type, int list = 0, const Progress& progress = {});
@@ -58,6 +60,7 @@ public:
 private:
   struct Batch;
   void ask(Batch& b, int rounds, const Progress& progress = {});
+  void leaveOldShow(Clock::time_point since);
   Session& m_S;
 };
 
