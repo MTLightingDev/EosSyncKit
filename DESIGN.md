@@ -35,6 +35,9 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
    to 10, and made everything else on the connection wait. See `docs/CHANGES-ON-THE-CONSOLE.md`.
 9. **After a change, whole lists are read again.** Eos doesn't name every cue an edit affects, and working it out would mean
    guessing how Eos tracks.
+10. **Packets are checked before EosSyncLib parses them** (`src/packet_check.h`). `OSCArgument` trusts a blob's length and
+   that text has an end, so a damaged packet makes it read outside the packet and can crash the app. Such a message is
+   ignored, with a warning in the log. Found with random damage at commit 0c4453b; not reported upstream yet.
 
 ## Tested (2026-12-26, macOS)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.

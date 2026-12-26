@@ -3,6 +3,7 @@
 #include "connection.h"
 #include "net.h"
 #include "pacer.h"
+#include "packet_check.h"
 #include "packet_joiner.h"
 
 #include <algorithm>
@@ -94,6 +95,11 @@ struct Session::Impl
       heard = now;
     for (const std::string& p : packets)
     {
+      if (!isSafeToParse(p))
+      {
+        log(LogLevel::Warning, "Ignored a damaged message.");
+        continue;
+      }
       const auto taps = packetHandlers;  // copies: a callback may add or remove some
       for (const auto& [id, f] : taps)
         if (packetHandlers.count(id))

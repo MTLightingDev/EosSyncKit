@@ -1,11 +1,18 @@
 #include "check.h"
 #include "pacer.h"
+#include "packet_check.h"
 #include "packet_joiner.h"
 
 #include <eossynckit/changes.h>
 #include <eossynckit/commander.h>
 #include <eossynckit/discovery.h>
 #include <eossynckit/number.h>
+
+#include <OSCParser.h>
+
+#include <cstring>
+#include <memory>
+#include <random>
 
 using namespace eossynckit;
 
@@ -67,8 +74,58 @@ static void pacing()
   CHECK(sent >= 9 && sent <= 11 && limit.window(t, 100) == 100);
 }
 
+// Parses a copy with nothing after it, so that AddressSanitizer sees any read past its end.
+static void parseAll(const std::string& packet)
+{
+  std::unique_ptr<char[]> exact(new char[packet.size()]);
+  std::memcpy(exact.get(), packet.data(), packet.size());
+  size_t count = 0xffffffff;
+  std::unique_ptr<OSCArgument[]> args(OSCArgument::GetArgs(exact.get(), packet.size(), count));
+  std::string s;
+  double d = 0;
+  for (size_t i = 0; args && i < count; i++)
+    args[i].GetString(s), args[i].GetDouble(d);
+  OSCPacketWriter w("/copy");
+  w.AddOSCArgList(args.get(), args ? count : 0);
+  size_t size = 0;
+  std::unique_ptr<char[]> made(w.Create(size));
+}
+
+static void damaged()
+{
+  const std::string start("/a\0\0,bf\0", 8), one("\x3f\x80\0\0", 4);
+  auto blob = [&](std::string length, const std::string& rest) { return start + length + rest; };
+  const std::string good = blob(std::string("\0\0\0\3", 4), std::string("abc\0", 4) + one);
+  const auto m = Message::decode(good);
+  CHECK(m && m->args.size() == 2 && m->args[1].number() == 1.0);
+  CHECK(Message::decode(blob(std::string("\0\0\0\0", 4), one))->args.size() == 2);                // empty
+  CHECK(!Message::decode(blob("\xff\xff\xff\xff", "abcd" + one)));                                 // a negative length
+  CHECK(!Message::decode(blob("\x7f\xff\xff\xff", "abcd" + one)));
+  CHECK(!Message::decode(blob(std::string("\0\0\0\x9", 4), "abcd" + one)));                        // one more than there is
+  CHECK(!Message::decode(blob(std::string("\0\0\0\3", 4), "abc")));                               // no room for its padding
+  CHECK(!isSafeToParse(std::string("/a\0\0,s\0\0abcd", 12)));                                      // text without an end
+  CHECK(isSafeToParse(std::string("/a\0\0,s\0\0abc\0", 12)) && isSafeToParse(std::string("/a\0\0,ii\0\0\0\0\1", 12)));
+
+  std::mt19937 random(1);
+  const std::string whole = std::string("/eos/out/get/cue/1/2/0/list/0/9\0,sibfhdTb\0\0\0", 44) + std::string("abc\0\0\0\0\4\0\0\0\3xyz\0", 16) + std::string(20, '\1') + std::string("\0\0\0\2hi\0\0", 8);
+  CHECK(isSafeToParse(whole) && Message::decode(whole)->args.size() == 8);
+  int parsed = 0, refused = 0;
+  for (int i = 0; i < 200000; i++)
+  {
+    std::string p = whole;
+    for (int k = 0; k < 3; k++)
+      p[32 + random() % (p.size() - 32)] = static_cast<char>(random());
+    if (i % 2)
+      p.resize(1 + random() % p.size());
+    Message::decode(p);
+    isSafeToParse(p) ? (++parsed, parseAll(p)) : void(++refused);
+  }
+  CHECK(parsed > 10000 && refused > 10000);
+}
+
 int main()
 {
+  damaged();
   pacing();
   // Numbers
   CHECK(Number::parse("12.5")->thousandths == 12500);
