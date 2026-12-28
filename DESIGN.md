@@ -57,6 +57,11 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     link. The other choice was to make each library a friend of `Session`, which would tie the kit to them by name.
 16. **The stand-in console is shared as `EosSyncKit::testing`,** off by default. A project teaches it more answers with
     `addAnswer`, so the kit doesn't have to know about everything Eos has.
+17. **`beginConnect()` connects without waiting,** one step for each `tick()`. `connect()` goes through the same steps, so there
+    is one version of them. Looking up the name and opening the connection get a short-lived thread: a lookup can't be
+    done in steps, and on Windows each step of `EosTcp`'s own opening waits 10 ms or more. The thread shares nothing with the
+    `Session` but its result, so a `Session` can go away at any time. Reconnecting still waits unless
+    `waitWhenReconnecting` is false, so existing apps never see `State::Connecting`.
 
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -82,8 +87,11 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 
 - `write_access` and the shared stand-in console: only against the stand-in, on macOS, also from a separate project
   (2026-12-28).
+- Connecting without waiting, on macOS against the stand-in and an address that nobody has: the slowest `tick(0)` took 0.1 ms
+  (2026-12-28).
 
 ## Not tested yet
+- Connecting without waiting with real Eos.
 - `write_access` with real Eos. It sends the same way as `Commander`, which has been.
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
 - With real Eos: long macro text and loading another show during a read. The stand-in console covers both.

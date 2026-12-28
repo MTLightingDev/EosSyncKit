@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <deque>
 #include <map>
+#include <system_error>
 #include <thread>
 
 namespace eossynckit {
@@ -25,10 +26,50 @@ std::string fileStem(std::string path)
 }
 }  // namespace
 
+namespace {
+// Looks up the host and opens the connection. This part waits, so beginConnect() gives it a thread of its own, which touches
+// nothing but this.
+struct Opening
+{
+  enum Stage { LookingUp, Connecting, Done };
+  std::atomic<Stage> stage{LookingUp};
+  std::atomic<bool> stop{false};
+  // Belongs to whoever runs run() until Done.
+  bool found = false;
+  std::unique_ptr<Connection> link;
+
+  void run(const std::string& host, unsigned short port, Framing framing, int connectMs, const std::atomic<bool>* cancel)
+  {
+    const std::string ip = resolve(host);
+    found = !ip.empty();
+    if (found && !stop)
+    {
+      stage = Connecting;
+      link = std::make_unique<Connection>(framing);
+      link->open(ip, port, connectMs, cancel);
+    }
+    stage = Done;
+  }
+};
+}  // namespace
+
+struct Session::Attempt
+{
+  enum class Step { Open, Hello, Version, FirstPing };
+  Step step = Step::Open;
+  bool wait = false;  // in connect()
+  State before = State::Closed;
+  Clock::time_point end;  // of this step
+  std::shared_ptr<Opening> opening = std::make_shared<Opening>();
+  bool isEos = false, hasVersion = false;
+  ~Attempt() { opening->stop = true; }
+};
+
 struct Session::Impl
 {
   SessionOptions opt;
   std::unique_ptr<Connection> link;
+  std::unique_ptr<Attempt> attempt;  // while connecting
   PacketJoiner joiner;
   State state = State::Closed;
   std::string error, version, showName;
@@ -94,6 +135,7 @@ struct Session::Impl
     retryAt = Clock::now() + pause();
     setState(State::Lost);
   }
+  void noteForAttempt(const Message& msg);
   void receive(int waitMs)
   {
     if (!link)
@@ -120,6 +162,7 @@ struct Session::Impl
       msg->arrived = now;
       if (msg->path == "/eos/out/ping")
         pacer.answered(now);
+      noteForAttempt(*msg);
       if (msg->path == "/eos/out/show/name")
         showName = msg->text(0);
       else if (msg->path == "/eos/out/event/show/cleared")
@@ -151,71 +194,165 @@ int Session::connections() const { return m->connections; }
 const SessionOptions& Session::options() const { return m->opt; }
 bool Session::cancelled() const { return m->opt.cancel && *m->opt.cancel; }
 
+void Session::Impl::noteForAttempt(const Message& msg)
+{
+  if (!attempt)
+    return;
+  if (msg.path == "/eos/out/ping")
+    attempt->isEos = true;
+  else if (msg.path == "/eos/out/get/version" && attempt->step == Attempt::Step::Version)
+    attempt->hasVersion = true, version = msg.text(0);
+}
+
 bool Session::connect()
 {
   if (connected())
     return true;
-  auto fail = [&](ConnectError kind, const std::string& why) {
-    m->connectError = kind;
-    m->flushLog();
-    m->link.reset();
-    m->error = why;
-    return false;
-  };
-  const std::string ip = resolve(m->opt.host);
-  if (ip.empty())
-    return fail(ConnectError::UnknownHost, "No computer called \"" + m->opt.host + "\" was found.");
+  if (!m->attempt)
+    startConnecting(true);
+  while (m->attempt)
+    keepConnecting(10);
+  return connected();
+}
+
+void Session::beginConnect()
+{
+  if (!connected() && !m->attempt)
+    startConnecting(false);
+}
+
+void Session::startConnecting(bool wait)
+{
   m->joiner.clear();
   m->queue.clear();
   m->pacer.reset();
   m->showName.clear();
-  m->link = std::make_unique<Connection>(m->opt.framing);
-  if (!m->link->open(ip, m->opt.port, m->opt.connectMs, m->opt.cancel))
-    return fail(ConnectError::NoAnswer, "Nothing answered at " + m->opt.host + ", port " + std::to_string(m->opt.port) + ".");
+  m->attempt = std::make_unique<Attempt>();
+  m->attempt->wait = wait;
+  m->attempt->before = m->state;
+  m->attempt->end = Clock::now() + milliseconds(m->opt.connectMs);
+  const SessionOptions& o = m->opt;
+  const auto opening = m->attempt->opening;
+  if (wait)
+    return opening->run(o.host, o.port, o.framing, o.connectMs, o.cancel);
+  try
+  {
+    std::thread([opening, host = o.host, port = o.port, framing = o.framing, ms = o.connectMs] {
+      opening->run(host, port, framing, ms, &opening->stop);
+    }).detach();
+  }
+  catch (const std::system_error&)
+  {
+    opening->found = true;  // no thread to be had: counts as no answer
+    opening->stage = Opening::Done;
+  }
+  m->setState(State::Connecting);
+}
 
-  // An open port is not enough: only Eos answers this. What it says meanwhile goes to the handlers as usual.
-  bool isEos = false;
-  const int id = addHandler([&](const Message& msg) { isEos = isEos || msg.path == "/eos/out/ping"; });
-  m->ping();
-  for (const auto end = Clock::now() + milliseconds(m->opt.connectMs); !isEos && m->link->isOpen() && Clock::now() < end && !cancelled();)
-    m->receive(10);
-  removeHandler(id);
-  if (!isEos)
-    return fail(ConnectError::NotEos, "Something answered at " + m->opt.host + ", but it isn't Eos.");
+void Session::keepConnecting(int waitMs)
+{
+  using Step = Attempt::Step;
+  Attempt& a = *m->attempt;
+  auto fail = [&](ConnectError kind, const std::string& why) {
+    const State before = a.before;
+    const bool wait = a.wait;
+    m->connectError = kind;
+    m->flushLog();
+    m->attempt.reset();
+    m->link.reset();
+    m->error = why;
+    if (wait)
+      return;
+    if (before == State::Lost)
+    {
+      ++m->tries;
+      m->retryAt = Clock::now() + m->pause();
+    }
+    m->setState(before);
+  };
+  auto next = [&](Step step, int ms) { a.step = step, a.end = Clock::now() + milliseconds(ms); };
+  const bool late = Clock::now() >= a.end || cancelled();
 
-  m->heard = Clock::now();
-  m->error.clear();
-  m->version.clear();
-  if (m->opt.subscribe)
-    m->link->send({Message("/eos/subscribe", {true}).encode()});
-  m->state = State::Connected;  // told below, once the version is known
-  if (const auto v = request("/eos/get/version", m->opt.replyMs))
-    m->version = v->text(0);
+  if (a.step == Step::Open)
+  {
+    Opening& o = *a.opening;
+    if (o.stage != Opening::Done)
+    {
+      if (cancelled())
+        return fail(ConnectError::NoAnswer, "Connecting to " + m->opt.host + " was cancelled.");
+      if (late && o.stage == Opening::LookingUp)  // opening has a time limit of its own
+        return fail(ConnectError::UnknownHost, "No computer called \"" + m->opt.host + "\" was found in time.");
+      std::this_thread::sleep_for(milliseconds(std::clamp(waitMs, 0, 5)));
+      return;
+    }
+    if (!o.found)
+      return fail(ConnectError::UnknownHost, "No computer called \"" + m->opt.host + "\" was found.");
+    m->link = std::move(o.link);
+    if (!m->link || !m->link->isOpen())
+      return fail(ConnectError::NoAnswer, "Nothing answered at " + m->opt.host + ", port " + std::to_string(m->opt.port) + ".");
+    // An open port is not enough: only Eos answers this. What it says meanwhile goes to the handlers as usual.
+    m->ping();
+    return next(Step::Hello, m->opt.connectMs);
+  }
+
+  if (a.step == Step::Hello)
+  {
+    if (!a.isEos && (late || !m->link->isOpen()))
+      return fail(ConnectError::NotEos, "Something answered at " + m->opt.host + ", but it isn't Eos.");
+    if (!a.isEos)
+      return m->receive(waitMs);
+    m->heard = Clock::now();
+    m->error.clear();
+    m->version.clear();
+    if (m->opt.subscribe)
+      m->link->send({Message("/eos/subscribe", {true}).encode()});
+    if (a.wait)
+      m->state = State::Connected;  // told below, once the version is known
+    m->pacer.sent(Clock::now());
+    m->link->send({Message("/eos/get/version").encode()});
+    return next(Step::Version, m->opt.replyMs);
+  }
+
+  const bool done = a.step == Step::Version ? a.hasVersion : !m->pacer.waiting();
+  if (!done && !late)
+  {
+    if (a.wait)
+      pump(waitMs);
+    else
+      m->receive(waitMs);
+    if (!m->attempt)  // closed by a handler
+      return;
+    if (a.wait && !connected())  // pump() has told
+    {
+      m->connectError = ConnectError::Lost;
+      m->attempt.reset();
+    }
+    else if (!m->link->isOpen())
+      fail(ConnectError::Lost, "Eos closed the connection.");
+    return;
+  }
   // Everything Eos sends to a new connection is through now, so this ping shows how quick it usually is.
-  if (connected() && m->opt.pingMs > 0)
+  if (a.step == Step::Version && m->opt.pingMs > 0)
   {
     m->pacer.reset();
     m->ping();
-    for (const auto end = Clock::now() + milliseconds(500); m->pacer.waiting() && connected() && !cancelled() && Clock::now() < end;)
-      pump(5);
+    return next(Step::FirstPing, 500);
   }
-  if (!connected())
-  {
-    m->connectError = ConnectError::Lost;
-    return false;
-  }
+
+  m->attempt.reset();
   m->connectError = ConnectError::None;
   m->tries = 0;
   ++m->connections;
+  m->state = State::Connected;
   m->log(LogLevel::Info, "Connected to Eos " + m->version + " at " + m->opt.host);
   if (m->onState)
     m->onState(State::Connected);
-  return true;
 }
 
 void Session::close()
 {
-  if (m->link && m->opt.subscribe)
+  m->attempt.reset();
+  if (m->link && connected() && m->opt.subscribe)
     m->link->send({Message("/eos/subscribe", {false}).encode()});
   m->flushLog();
   m->link.reset();
@@ -247,8 +384,18 @@ void Session::tick(int waitMs)
 {
   if (m->state == State::Connected)
     return pump(waitMs);
+  if (m->attempt)
+  {
+    const auto end = Clock::now() + milliseconds(waitMs);
+    do
+      keepConnecting(static_cast<int>(std::chrono::duration_cast<milliseconds>(end - Clock::now()).count()));
+    while (m->attempt && Clock::now() < end);
+    return;
+  }
   if (m->state == State::Lost && !m->opt.retryMs.empty() && !cancelled() && Clock::now() >= m->retryAt)
   {
+    if (!m->opt.waitWhenReconnecting)
+      return beginConnect();
     if (connect())
       return;
     ++m->tries;

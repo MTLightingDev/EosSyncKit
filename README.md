@@ -98,6 +98,9 @@ while (running)
 ```
 
 - Use a `Session` from one thread. Waiting calls (`connect`, `request`, `read`) block it, so keep it off the UI thread.
+- To connect without blocking, use `beginConnect()` and keep calling `tick()`: the state is `Connecting` until it has worked or
+  failed. Set `options.waitWhenReconnecting = false` to reconnect that way too. Otherwise a missing console holds up `tick()`
+  for seconds at each try.
 - For many cue or event lists, use `Reader::readLists`, not `read` in a loop: Eos takes a moment for every question.
 - For an old or busy console, set `options.maxPerSecond` (commands count too) or `options.readWindow`. Without them,
   `Reader` still slows down by itself when Eos does. `session.load()` tells you when to leave out what can wait.
