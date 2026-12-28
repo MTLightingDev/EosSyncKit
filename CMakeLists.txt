@@ -12,11 +12,13 @@ endif()
 option(EOSSYNCKIT_BUILD_TESTS "Build the tests" ${EOSSYNCKIT_TOP_LEVEL})
 option(EOSSYNCKIT_BUILD_TOOLS "Build the command-line tools and examples" ${EOSSYNCKIT_TOP_LEVEL})
 
-if(NOT APPLE AND NOT WIN32)
-  message(FATAL_ERROR "EosSyncLib supports macOS and Windows only, so EosSyncKit does too.")
+option(EOSSYNCKIT_DISCOVERY_ONLY "Build only the console search, which doesn't need EosSyncLib" OFF)
+set(_discovery_only ${EOSSYNCKIT_DISCOVERY_ONLY})
+if(NOT APPLE AND NOT WIN32 AND NOT _discovery_only)
+  message(STATUS "EosSyncKit: only EosSyncKit::discovery is available here, because EosSyncLib supports macOS and Windows only.")
+  set(_discovery_only ON)
 endif()
 
-include(cmake/EosSyncLib.cmake)
 find_package(Threads REQUIRED)
 
 function(eossynckit_settings target)
@@ -31,13 +33,37 @@ function(eossynckit_settings target)
   endif()
 endfunction()
 
+# Finding consoles. It must not use EosSyncLib, so that it also builds on Linux.
+add_library(eossynckit_discovery STATIC src/discovery.cpp)
+add_library(EosSyncKit::discovery ALIAS eossynckit_discovery)
+target_include_directories(eossynckit_discovery PUBLIC include)
+target_link_libraries(eossynckit_discovery PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(eossynckit_discovery PUBLIC ws2_32 iphlpapi)
+endif()
+eossynckit_settings(eossynckit_discovery)
+
+if(EOSSYNCKIT_BUILD_TESTS)
+  enable_testing()
+  add_executable(test-discovery tests/test_discovery.cpp)
+  target_link_libraries(test-discovery PRIVATE eossynckit_discovery)
+  eossynckit_settings(test-discovery)
+  add_test(NAME discovery COMMAND test-discovery)
+  set_tests_properties(discovery PROPERTIES TIMEOUT 60)
+endif()
+
+if(_discovery_only)
+  return()
+endif()
+include(cmake/EosSyncLib.cmake)
+
 # Reading. Nothing in this target can change a show.
 add_library(eossynckit STATIC
-  src/change_tracker.cpp src/changes.cpp src/compat.cpp src/connection.cpp src/discovery.cpp src/live_show.cpp src/message.cpp
+  src/change_tracker.cpp src/changes.cpp src/compat.cpp src/connection.cpp src/live_show.cpp src/message.cpp
   src/net.cpp src/number.cpp src/packet_joiner.cpp src/reader.cpp src/server.cpp src/session.cpp)
 add_library(EosSyncKit::eossynckit ALIAS eossynckit)
 target_include_directories(eossynckit PUBLIC include PRIVATE src)
-target_link_libraries(eossynckit PUBLIC eossynclib Threads::Threads)
+target_link_libraries(eossynckit PUBLIC eossynckit_discovery eossynclib Threads::Threads)
 eossynckit_settings(eossynckit)
 
 # Typing commands on the console. Separate, so that an app that only reads never links it.
@@ -56,7 +82,6 @@ if(EOSSYNCKIT_BUILD_TOOLS)
 endif()
 
 if(EOSSYNCKIT_BUILD_TESTS)
-  enable_testing()
   foreach(suite unit compat session)
     add_executable(test-${suite} tests/test_${suite}.cpp)
     target_include_directories(test-${suite} PRIVATE src tests)

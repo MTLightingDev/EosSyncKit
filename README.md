@@ -47,11 +47,11 @@ is one more dependency.
 | `parseChange` | Takes apart Eos's notices about what changed |
 | `ChangeTracker` | Says what to read again after a change, including what Eos doesn't mention |
 | `LiveShow` | EosSyncLib's own live copy of the show, fed by a `Session` |
-| `findConsoles` | Finds consoles on the network |
+| `findConsoles` | Finds consoles on the network. A library of its own, which also works on Linux |
 | `compat` | Fixes EosSyncLib doesn't have yet, used only while it lacks them |
 | `Commander` | Types commands, sets labels, saves, and reports each write for a journal. **Can change a show.** A separate library, so apps that only read never include it |
 
-macOS and Windows, like EosSyncLib. Version 0.1: the API can still change.
+macOS and Windows, like EosSyncLib. On Linux only the console search is available. Version 0.1: the API can still change.
 
 ## Use it
 
@@ -61,6 +61,9 @@ FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/
 FetchContent_MakeAvailable(EosSyncKit)
 target_link_libraries(my_app PRIVATE EosSyncKit::eossynckit)   # and EosSyncKit::commands to type commands
 ```
+
+To only find consoles, link `EosSyncKit::discovery`. With `-DEOSSYNCKIT_DISCOVERY_ONLY=ON` nothing else is built and EosSyncLib
+isn't downloaded. On Linux that is always so.
 
 ```cpp
 #include <eossynckit/change_tracker.h>
@@ -120,6 +123,18 @@ ctest --test-dir build --output-on-failure
 
 The tests use a stand-in console on this computer and never contact a real one. To try a real console without changing
 anything: `build/eossynckit-list-cues [address] [cue list]`.
+
+### Tested with
+
+| | macOS | Windows |
+|---|---|---|
+| Ion Classic, Eos 3.2.1 | Yes | Yes |
+| Apex, Eos 3.3.10 | Yes | Yes |
+| ETCnomad 3.3.11, on the same computer | Yes, finding, connecting and reading | No |
+
+On the consoles: finding them, connecting, reading, following changes, and writing with `Commander`. The automated tests also
+run on both systems for each change. Console search on Linux hasn't been tried with a real console. [DESIGN.md](DESIGN.md)
+lists what else hasn't been tested. Try anything that writes on a copy of a show first.
 
 ## License
 

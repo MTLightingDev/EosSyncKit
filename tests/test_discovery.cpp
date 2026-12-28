@@ -1,0 +1,192 @@
+// Console search. It must build and pass without EosSyncLib, also on Linux.
+#include "check.h"
+
+#include <eossynckit/discovery.h>
+
+#include <cstdlib>
+#include <cstring>
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <thread>
+#endif
+
+using namespace eossynckit;
+
+static void u16(std::string& s, size_t v) { s += char(v >> 8), s += char(v & 255); }
+
+static void parsing()
+{
+  const std::string q = slpRequest(1, 0x4553, "service:acn.esta", true);
+  CHECK(q.size() == 16 + 10 + 16 + 11 && q[0] == 2 && q[1] == 1 && size_t(static_cast<unsigned char>(q[4])) == q.size() && q[5] == 0x20);
+  auto reply = [](int fn, const std::string& body) {
+    return std::string("\x02", 1) + char(fn) + std::string("\0\0\0\0\0\0\0\0", 8) + std::string("\x12\x34\0\x02" "en", 6) + body;
+  };
+  const std::string sv = reply(2, std::string("\0\0\0\x01\0\0\x0a\0\x05" "a:b/c\0", 15));
+  CHECK(slpServices(sv, 0x1234) == std::vector<std::string>{"a:b/c"} && slpServices(sv, 1).empty() && slpServices(sv.substr(0, 24), 0x1234).empty());
+  CHECK(slpAttributes(reply(7, std::string("\0\0\0\x05(a=b)", 9)), 0x1234) == "(a=b)" && slpAttributes(reply(7, std::string("\0\0\0\xff(a", 6)), 0x1234).empty());
+  auto found = consolesFrom({"(acn-fctn=ETC - ION Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:5568;x),(version=3.3.10.28)",
+                             "(acn-fctn=ETC - ION Host),(acn-uacn=Desk _1 : Easter\\2c 2026_),(csl-esta.dmp=esta.sdt/10.0.0.9:5568)",
+                             "(acn-fctn=ETC - RFR Client),(acn-uacn=R),(csl-esta.dmp=esta.sdt/10.0.0.8:1)", "junk"});
+  CHECK(found.size() == 1 && found[0].name == "Desk" && found[0].model == "ION" && found[0].ip == "10.0.0.9" && found[0].show == "Easter, 2026");
+  found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:1;esta.dmp/cd:A,esta.sdt/10.1.0.9:2;esta.dmp/cd:A),(version=3.3.11.29)"});
+  CHECK(found.size() == 1 && found[0].ip == "10.0.0.9" && found[0].ips == std::vector<std::string>({"10.0.0.9", "10.1.0.9"}));
+  // The entry with the show lists the addresses in the other order. Another console's entry at the same address isn't taken.
+  found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:1,esta.sdt/10.1.0.9:2)",
+                        "(acn-fctn=ETC - EOS Host),(acn-uacn=Desk _1 : Easter_),(csl-esta.dmp=esta.sdt/10.1.0.9:2,esta.sdt/10.0.0.9:1)",
+                        "(acn-fctn=ETC - EOS Host),(acn-uacn=RPU _1 : Other_),(csl-esta.dmp=esta.sdt/10.0.0.9:1)",
+                        "(acn-fctn=ETC - EOS Host),(acn-uacn=Desk _1 : Elsewhere_),(csl-esta.dmp=esta.sdt/10.9.0.9:1)"});
+  CHECK(found.size() == 1 && found[0].show == "Easter");
+  CHECK(searchNote(true, true, true).empty());
+  CHECK(searchNote(false, false, false).find("not connected") != std::string::npos);
+  CHECK(searchNote(true, false, false).find("Could not search") == 0 && searchNote(true, true, false).find("No other computer") == 0);
+#ifndef _WIN32
+  // A console with two addresses, only the second of which works from here (192.0.2.1 is never in use).
+  {
+    const int l = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof a;
+    CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 8) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
+    CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, ntohs(a.sin_port), 1000) == "127.0.0.1");
+    // Nomad after a network change: it gives only its old address, but answers from the new one.
+    auto moved = consolesFrom({"(acn-fctn=ETC - ETCnomad Console),(acn-uacn=Mac),(csl-esta.dmp=esta.sdt/192.0.2.1:1)"}, {"127.0.0.1"});
+    CHECK(moved.size() == 1 && moved[0].ip == "192.0.2.1" && moved[0].from == "127.0.0.1");
+    CHECK(addressFor(moved.at(0), ntohs(a.sin_port), 300) == "127.0.0.1");
+    moved[0].from = "192.0.2.2";
+    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");  // neither works: the one it gave
+    moved[0].from = moved[0].ip;
+    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");
+    close(l);
+    CHECK(firstReachable({"127.0.0.1", "junk"}, ntohs(a.sin_port), 300).empty());
+  }
+#endif
+
+  // A made-up console and its show
+  const std::string dmp = "(csl-esta.dmp=esta.sdt/192.0.2.10:5568;esta.dmp)";
+  found = consolesFrom({"(acn-fctn=ETC - Ion Console),(acn-uacn=Desk),(version=3.3.11)," + dmp,
+                                   "(acn-fctn=ETC - Ion Host),(acn-uacn=Desk _1 : My\\2c show_)," + dmp});
+  CHECK(found.size() == 1 && found[0].name == "Desk" && found[0].model == "Ion" && found[0].ip == "192.0.2.10" && found[0].show == "My, show");
+  std::string cut = std::string("\2\2\0\0\0\0\0\0\0\0", 10);
+  u16(cut, 5), u16(cut, 2), cut += "en", u16(cut, 0), u16(cut, 1), cut += '\0', u16(cut, 60), u16(cut, 3), cut += "a:b", cut += '\0';
+  CHECK(slpServices(cut, 5) == std::vector<std::string>{"a:b"});
+  for (size_t i = 0; i < cut.size(); i++)
+    slpServices(cut.substr(0, i), 5);  // cut short: must not crash
+}
+
+#ifndef _WIN32
+// Answers SLP questions on this computer the way Eos does, as one console with a show. With `networkOnly` it leaves out
+// questions sent straight to this computer, so only the search on the network can find it.
+class FakeSlp
+{
+public:
+  explicit FakeSlp(bool networkOnly) : m_NetworkOnly(networkOnly)
+  {
+    m_S = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(427);
+    ok = m_S >= 0 && bind(m_S, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0;
+    ip_mreq group{};
+    inet_pton(AF_INET, "239.255.255.253", &group.imr_multiaddr);
+    joined = ok && setsockopt(m_S, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof group) == 0;
+    const timeval wait{0, 50000};
+    setsockopt(m_S, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    if (ok)
+      m_Thread = std::thread([this] { run(); });
+  }
+  ~FakeSlp()
+  {
+    m_Stop = true;
+    if (m_Thread.joinable())
+      m_Thread.join();
+    if (m_S >= 0)
+      close(m_S);
+  }
+  bool ok = false, joined = false;
+
+private:
+  int m_S = -1;
+  bool m_NetworkOnly;
+  std::atomic<bool> m_Stop{false};
+  std::thread m_Thread;
+
+  void run()
+  {
+    const std::string dmp = ",(csl-esta.dmp=esta.sdt/127.0.0.1:5568;esta.dmp)";
+    const std::string about[] = {"(acn-fctn=ETC - Ion Console),(acn-uacn=Test desk),(version=3.3.11)" + dmp,
+                                 "(acn-fctn=ETC - Ion Host),(acn-uacn=Test desk _1 : My show_)" + dmp};
+    while (!m_Stop)
+    {
+      char buf[2048];
+      sockaddr_in from{};
+      socklen_t size = sizeof from;
+      const auto n = recvfrom(m_S, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &size);
+      if (n < 16 || (m_NetworkOnly && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)))
+        continue;
+      const std::string q(buf, static_cast<size_t>(n));
+      std::string body;
+      u16(body, 0);  // no error
+      if (q[1] == 1)
+      {
+        u16(body, 2);
+        for (const char* url : {"service:acn.esta:test/console", "service:acn.esta:test/host"})
+          body += '\0', u16(body, 60), u16(body, std::strlen(url)), body += url, body += '\0';
+      }
+      else if (q[1] == 6)
+      {
+        const std::string& t = about[q.find("test/host") != std::string::npos];
+        u16(body, t.size()), body += t, body += '\0';
+      }
+      else
+        continue;
+      std::string r{2, static_cast<char>(q[1] + 1)};
+      r += '\0', u16(r, 16 + body.size());  // the length has three bytes
+      r += std::string(5, '\0') + q.substr(10, 2);  // flags and extension, then the number of the question
+      u16(r, 2), r += "en" + body;
+      sendto(m_S, r.data(), r.size(), 0, reinterpret_cast<const sockaddr*>(&from), size);
+    }
+  }
+};
+
+// The whole search, against a stand-in. Port 427 can be taken by Eos itself, or need more rights: then this is left out,
+// unless EOSSYNCKIT_TEST_SEARCH is set.
+static void searching()
+{
+  const bool must = std::getenv("EOSSYNCKIT_TEST_SEARCH") != nullptr;
+  for (const bool networkOnly : {false, true})
+  {
+    const char* where = networkOnly ? "on the network" : "on this computer";
+    FakeSlp slp(networkOnly);
+    if (!slp.ok || (networkOnly && !slp.joined))
+    {
+      std::printf("search %s: left out, port 427 or the network can't be used\n", where);
+      CHECK(!must);
+      continue;
+    }
+    std::string note;
+    int seen = 0;
+    for (const auto& c : findConsoles(1000, note))
+      if (c.name == "Test desk")
+        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == "127.0.0.1";
+    std::printf("search %s: %s\n", where, seen ? "found" : "NOT found");
+    CHECK(seen == 1 || (networkOnly && !must));  // some networks don't pass a computer's own questions back to it
+  }
+}
+#endif
+
+int main()
+{
+  parsing();
+#ifndef _WIN32
+  searching();
+#endif
+  return finish("discovery");
+}

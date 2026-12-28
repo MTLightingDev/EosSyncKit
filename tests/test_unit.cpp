@@ -5,7 +5,6 @@
 
 #include <eossynckit/changes.h>
 #include <eossynckit/commander.h>
-#include <eossynckit/discovery.h>
 #include <eossynckit/number.h>
 
 #include <OSCParser.h>
@@ -14,15 +13,7 @@
 #include <memory>
 #include <random>
 
-#ifndef _WIN32
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 using namespace eossynckit;
-
-static void u16(std::string& s, size_t v) { s += char(v >> 8), s += char(v & 255); }
 
 // A console that answers in order, `perSecond` requests a second, `lag` ms late. Returns how many wait once it has settled.
 static double settles(Pacer& p, Clock::time_point& t, double perSecond, int lag, double* served = nullptr)
@@ -129,55 +120,6 @@ static void damaged()
   CHECK(parsed > 10000 && refused > 10000);
 }
 
-static void consoleSearch()
-{
-  const std::string q = slpRequest(1, 0x4553, "service:acn.esta", true);
-  CHECK(q.size() == 16 + 10 + 16 + 11 && q[0] == 2 && q[1] == 1 && size_t(static_cast<unsigned char>(q[4])) == q.size() && q[5] == 0x20);
-  auto reply = [](int fn, const std::string& body) {
-    return std::string("\x02", 1) + char(fn) + std::string("\0\0\0\0\0\0\0\0", 8) + std::string("\x12\x34\0\x02" "en", 6) + body;
-  };
-  const std::string sv = reply(2, std::string("\0\0\0\x01\0\0\x0a\0\x05" "a:b/c\0", 15));
-  CHECK(slpServices(sv, 0x1234) == std::vector<std::string>{"a:b/c"} && slpServices(sv, 1).empty() && slpServices(sv.substr(0, 24), 0x1234).empty());
-  CHECK(slpAttributes(reply(7, std::string("\0\0\0\x05(a=b)", 9)), 0x1234) == "(a=b)" && slpAttributes(reply(7, std::string("\0\0\0\xff(a", 6)), 0x1234).empty());
-  auto found = consolesFrom({"(acn-fctn=ETC - ION Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:5568;x),(version=3.3.10.28)",
-                             "(acn-fctn=ETC - ION Host),(acn-uacn=Desk _1 : Easter\\2c 2026_),(csl-esta.dmp=esta.sdt/10.0.0.9:5568)",
-                             "(acn-fctn=ETC - RFR Client),(acn-uacn=R),(csl-esta.dmp=esta.sdt/10.0.0.8:1)", "junk"});
-  CHECK(found.size() == 1 && found[0].name == "Desk" && found[0].model == "ION" && found[0].ip == "10.0.0.9" && found[0].show == "Easter, 2026");
-  found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:1;esta.dmp/cd:A,esta.sdt/10.1.0.9:2;esta.dmp/cd:A),(version=3.3.11.29)"});
-  CHECK(found.size() == 1 && found[0].ip == "10.0.0.9" && found[0].ips == std::vector<std::string>({"10.0.0.9", "10.1.0.9"}));
-  // The entry with the show lists the addresses in the other order. Another console's entry at the same address isn't taken.
-  found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:1,esta.sdt/10.1.0.9:2)",
-                        "(acn-fctn=ETC - EOS Host),(acn-uacn=Desk _1 : Easter_),(csl-esta.dmp=esta.sdt/10.1.0.9:2,esta.sdt/10.0.0.9:1)",
-                        "(acn-fctn=ETC - EOS Host),(acn-uacn=RPU _1 : Other_),(csl-esta.dmp=esta.sdt/10.0.0.9:1)",
-                        "(acn-fctn=ETC - EOS Host),(acn-uacn=Desk _1 : Elsewhere_),(csl-esta.dmp=esta.sdt/10.9.0.9:1)"});
-  CHECK(found.size() == 1 && found[0].show == "Easter");
-  CHECK(searchNote(true, true, true).empty());
-  CHECK(searchNote(false, false, false).find("not connected") != std::string::npos);
-  CHECK(searchNote(true, false, false).find("Could not search") == 0 && searchNote(true, true, false).find("No other computer") == 0);
-#ifndef _WIN32
-  // A console with two addresses, only the second of which works from here (192.0.2.1 is never in use).
-  {
-    const int l = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t size = sizeof a;
-    CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 8) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
-    CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, ntohs(a.sin_port), 1000) == "127.0.0.1");
-    // Nomad after a network change: it gives only its old address, but answers from the new one.
-    auto moved = consolesFrom({"(acn-fctn=ETC - ETCnomad Console),(acn-uacn=Mac),(csl-esta.dmp=esta.sdt/192.0.2.1:1)"}, {"127.0.0.1"});
-    CHECK(moved.size() == 1 && moved[0].ip == "192.0.2.1" && moved[0].from == "127.0.0.1");
-    CHECK(addressFor(moved.at(0), ntohs(a.sin_port), 300) == "127.0.0.1");
-    moved[0].from = "192.0.2.2";
-    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");  // neither works: the one it gave
-    moved[0].from = moved[0].ip;
-    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");
-    close(l);
-    CHECK(firstReachable({"127.0.0.1", "junk"}, ntohs(a.sin_port), 300).empty());
-  }
-#endif
-}
-
 int main()
 {
   damaged();
@@ -234,17 +176,5 @@ int main()
   CHECK(isAtLeast("3.3.10.28", "3.3.10") && isAtLeast("4.0", "3.3.10") && isAtLeast("3.3.10", "3.3.10"));
   CHECK(!isAtLeast("3.3.9.1", "3.3.10") && !isAtLeast("", "3.3.10"));
   CHECK(spaceSlashes("Cue 1/5 Move_To Cue 2 / 7") == "Cue 1 / 5 Move_To Cue 2 / 7");
-
-  // Console search: a made-up console and its show
-  const std::string dmp = "(csl-esta.dmp=esta.sdt/192.0.2.10:5568;esta.dmp)";
-  const auto found = consolesFrom({"(acn-fctn=ETC - Ion Console),(acn-uacn=Desk),(version=3.3.11)," + dmp,
-                                   "(acn-fctn=ETC - Ion Host),(acn-uacn=Desk _1 : My\\2c show_)," + dmp});
-  CHECK(found.size() == 1 && found[0].name == "Desk" && found[0].model == "Ion" && found[0].ip == "192.0.2.10" && found[0].show == "My, show");
-  std::string reply = std::string("\2\2\0\0\0\0\0\0\0\0", 10);
-  u16(reply, 5), u16(reply, 2), reply += "en", u16(reply, 0), u16(reply, 1), reply += '\0', u16(reply, 60), u16(reply, 3), reply += "a:b", reply += '\0';
-  CHECK(slpServices(reply, 5) == std::vector<std::string>{"a:b"});
-  for (size_t i = 0; i < reply.size(); i++)
-    slpServices(reply.substr(0, i), 5);  // cut short: must not crash
-  consoleSearch();
   return finish("unit");
 }

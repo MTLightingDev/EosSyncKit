@@ -13,6 +13,7 @@
 #include <iphlpapi.h>
 #else
 #include <arpa/inet.h>
+#include <cerrno>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -221,8 +222,10 @@ std::string searchNote(bool onNetwork, bool sent, bool answered)
 {
 #ifdef _WIN32
   const std::string allow = "check that Windows Firewall allows this app";
-#else
+#elif defined(__APPLE__)
   const std::string allow = "allow this app in System Settings > Privacy & Security > Local Network, and in Network > Firewall";
+#else
+  const std::string allow = "check that this computer's firewall lets the answers through (UDP, from port 427)";
 #endif
   if (!onNetwork)
     return "This computer is not connected to a network, so only consoles on this computer can be found.";
@@ -253,7 +256,18 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
 #else
     fcntl(s, F_SETFL, O_NONBLOCK);
 #endif
-    connect(s, reinterpret_cast<const sockaddr*>(&to), sizeof to);  // the answer comes later
+    // The answer comes later. A failure at once must be noticed here: Linux forgets it, and the socket then looks connected.
+    const bool trying = connect(s, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0 ||
+#ifdef _WIN32
+                        WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+                        errno == EINPROGRESS;
+#endif
+    if (!trying)
+    {
+      closeSock(s);
+      continue;
+    }
     open.push_back({s, ip});
   }
   std::string found;
