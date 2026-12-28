@@ -1,13 +1,14 @@
 // Run against different copies of EosSyncLib: whatever that copy can do, the results must be the same.
 #include "check.h"
-#include "fake_console.h"
 
 #include <eossynckit/compat.h>
 #include <eossynckit/live_show.h>
+#include <eossynckit/testing/fake_console.h>
 
 #include <stdexcept>
 
 using namespace eossynckit;
+using eossynckit::testing::FakeConsole;
 
 static bool syncs(compat::Preference p)
 {

@@ -31,8 +31,8 @@ is one more dependency.
 - **On top of EosSyncLib, not a fork.** A fork has to be kept up to date by hand. EosSyncKit leaves EosSyncLib unchanged
   and carries a fallback for each fix still waiting upstream. Apps don't have to wait for a fix, and EosSyncLib's own code
   takes over once it has one.
-- **Reading is separate from writing.** A wrong command can change a show or what is on stage. Typing commands therefore
-  takes a second library, which an app has to link on purpose.
+- **Reading is separate from writing.** A wrong command can change a show or what is on stage. Writing therefore
+  takes another library, which an app has to link on purpose.
 - **Problems are reported, not hidden.** A partial read, a list that changed or a command without an answer each has its
   own result, so an app doesn't mistake old or incomplete data for the show.
 
@@ -50,6 +50,8 @@ is one more dependency.
 | `findConsoles` | Finds consoles on the network. A library of its own, which also works on Linux |
 | `compat` | Fixes EosSyncLib doesn't have yet, used only while it lacks them |
 | `Commander` | Types commands, sets labels, saves, and reports each write for a journal. **Can change a show.** A separate library, so apps that only read never include it |
+| `WriteAccess` | Sends any message, for libraries that add their own kind of writing. **Can change a show and what is on stage.** Also a separate library |
+| `testing::FakeConsole` | A stand-in console for tests, which can be taught more answers. Never part of an app |
 
 macOS and Windows, like EosSyncLib. On Linux only the console search is available. Version 0.1: the API can still change.
 
@@ -61,6 +63,12 @@ FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/
 FetchContent_MakeAvailable(EosSyncKit)
 target_link_libraries(my_app PRIVATE EosSyncKit::eossynckit)   # and EosSyncKit::commands to type commands
 ```
+
+A library that needs to send other messages links `EosSyncKit::write_access`. It checks no answers and keeps no journal, so
+an app that types commands, sets labels or saves should use `Commander`.
+
+To test against the stand-in console, set `EOSSYNCKIT_TESTING` to `ON` before `FetchContent_MakeAvailable`, and link
+`EosSyncKit::testing` to the tests only. `FakeConsole::addAnswer` teaches it what it doesn't know.
 
 To only find consoles, link `EosSyncKit::discovery`. With `-DEOSSYNCKIT_DISCOVERY_ONLY=ON` nothing else is built and EosSyncLib
 isn't downloaded. On Linux that is always so.
