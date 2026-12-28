@@ -5,7 +5,7 @@
 - EosSyncLib stays as released. Its own code is preferred wherever it works.
 - An app that only reads can't change a show by accident.
 
-**Not goals:** song or cue rules, show files, user interface, Linux (EosSyncLib doesn't support it).
+**Not goals:** song or cue rules, show files, user interface, Linux apart from the console search (EosSyncLib doesn't support it).
 
 ## How it works
 
@@ -47,11 +47,14 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     refuses if the show was never saved, because Eos would open a window in front of the operator.
 13. **`Commander::onWrite` runs before anything is sent.** If it throws, nothing is sent, so a journal that can't be written
     stops the run.
+14. **Console search is a library of its own** (`EosSyncKit::discovery`) that must not use EosSyncLib, so that Linux apps such as
+    Sound2Light can use it. The rest stays macOS and Windows until an app needs it: EosSyncLib's timer and network code would
+    need Linux versions.
 
-## Tested (2026-12-26, macOS)
+## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
 - AddressSanitizer and UndefinedBehaviorSanitizer, with none and with all of the fixes.
-- Windows: everything compiles with MinGW-w64.
+- Windows: everything compiles with MinGW-w64. On GitHub, everything compiles with Visual Studio and all tests pass (2026-12-28).
 - Nomad 3.3.11.29 on the same Mac: connecting, the version, and reading one small cue list (13 cues) with `eossynckit-list-cues`.
 - The same Nomad with a large show, through a test branch of Lighting Song Library Manager: 2,755 rows (cue lists, event
   lists, cues, events) were the same as the app's own reader gave, in 17.1 s against 18.4 s. A connection cut during a
@@ -61,17 +64,17 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   was changed or deleted.
 - The same Nomad, slowed down because macOS holds back apps in the background (ping about 80 ms instead of 18): reading
   247 cue lists made the slowest ping 0.9 s with adaptive pacing and 5.0 s with a fixed 100, in 14.7 s against 13.5 s.
-
 - Built against Lighting Song Library Manager's patched copy of EosSyncLib as well: all tests pass, so the app can move to the kit
   first and drop its copy later.
 - Glow Tape's own tests, with its two workarounds removed.
 - Console search found Nomad on the same Mac.
+- Live consoles, from macOS and from Windows, tested by the developer (recorded 2026-12-28): an Ion Classic with Eos 3.2.1 and an
+  Apex with Eos 3.3.10. Finding the console, connecting, reading and following changes, and writing with `Commander`
+  (commands, labels, save, undo and Blind).
+- The whole console search against a stand-in on the same Mac, reached directly and over the network (2026-12-28).
 
 ## Not tested yet
-- `Commander`'s labels, save, undo and Blind with real Eos. The same messages are in use in Lighting Song Library Manager.
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
-- With real Eos: long macro text (the stand-in console covers it), loading another show, and an Eos version before 3.3.11.
+- With real Eos: long macro text and loading another show during a read. The stand-in console covers both.
 - Adaptive pacing on a console that is busy running a show, and `maxPerSecond` on an old one. The right limit isn't known.
-- A console over the network.
-- Running on Windows, and compiling with Visual Studio.
-- Console search for a real console, or on Windows. The code comes from Lighting Song Library Manager, where it is in use.
+- Console search from Linux with real Eos.

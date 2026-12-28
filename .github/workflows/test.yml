@@ -10,10 +10,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]  # Linux: only the console search
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # The search is tested against a stand-in console, which needs port 427.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=427
+          echo "EOSSYNCKIT_TEST_SEARCH=1" >> "$GITHUB_ENV"
       - run: cmake -S . -B build
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
