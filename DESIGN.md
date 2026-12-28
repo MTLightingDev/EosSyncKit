@@ -51,6 +51,13 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     Sound2Light can use it. The rest stays macOS and Windows until an app needs it: EosSyncLib's timer and network code would
     need Linux versions.
 
+## Decisions (2026-12-28)
+15. **Other libraries can write through `EosSyncKit::write_access`,** a target of its own with one function to send any
+    message. `Session` still refuses, so an app that only reads can't change a show; a test checks that such an app doesn't
+    link. The other choice was to make each library a friend of `Session`, which would tie the kit to them by name.
+16. **The stand-in console is shared as `EosSyncKit::testing`,** off by default. A project teaches it more answers with
+    `addAnswer`, so the kit doesn't have to know about everything Eos has.
+
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
 - AddressSanitizer and UndefinedBehaviorSanitizer, with none and with all of the fixes.
@@ -73,7 +80,11 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   (commands, labels, save, undo and Blind).
 - The whole console search against a stand-in on the same Mac, reached directly and over the network (2026-12-28).
 
+- `write_access` and the shared stand-in console: only against the stand-in, on macOS, also from a separate project
+  (2026-12-28).
+
 ## Not tested yet
+- `write_access` with real Eos. It sends the same way as `Commander`, which has been.
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
 - With real Eos: long macro text and loading another show during a read. The stand-in console covers both.
 - Adaptive pacing on a console that is busy running a show, and `maxPerSecond` on an old one. The right limit isn't known.

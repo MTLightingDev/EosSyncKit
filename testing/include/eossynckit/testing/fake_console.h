@@ -1,17 +1,33 @@
-// A stand-in for Eos, on this computer only. It knows cue list 1, event lists (every third one has events) and one macro, and can misbehave on request.
+// A stand-in for Eos, on this computer only. It knows cue list 1, event lists (every third one has events) and one macro, and
+// can misbehave on request. Teach it more with addAnswer().
+//
+// For tests only (EosSyncKit::testing): never link it into an app.
 #pragma once
 #include <eossynckit/message.h>
 #include <eossynckit/server.h>
 
 #include <OSCParser.h>
 
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
-using eossynckit::Message;
+namespace eossynckit::testing {
+
+// A reply to a request for data, in packets of `each` values, the way Eos splits long ones.
+inline std::vector<Message> listReply(const std::string& target, const std::vector<Value>& v, size_t each = 100)
+{
+  std::vector<Message> out;
+  for (size_t i = 0; i < v.size(); i += each)
+    out.push_back(Message(target + "/list/" + std::to_string(i) + "/" + std::to_string(v.size()),
+                          {v.begin() + static_cast<std::ptrdiff_t>(i), v.begin() + static_cast<std::ptrdiff_t>(std::min(v.size(), i + each))}));
+  return out;
+}
 
 class FakeConsole
 {
@@ -38,6 +54,12 @@ public:
   std::atomic<int> replyDelay{0};  // milliseconds for each message
   std::atomic<int> maxWaiting{0}, connections{0};
   std::string longText = std::string(300, 'x') + "end";
+
+  // Teaches it to answer more, or to answer something differently. Call it before start(). `f` gets every message except
+  // while `silent`: return the replies, an empty list to say nothing, or nullopt to leave the message to the one added
+  // before, and in the end to the console itself. It runs on the console's own thread, and may call say() and received().
+  using Answer = std::function<std::optional<std::vector<Message>>(const Message&)>;
+  void addAnswer(Answer f) { m_Answers.push_back(std::move(f)); }
 
   unsigned short start()
   {
@@ -80,6 +102,7 @@ private:
   std::atomic<bool> m_Stop{false};
   std::mutex m_Lock;
   std::vector<Message> m_Say, m_Received;
+  std::vector<Answer> m_Answers;
   std::vector<std::string> m_SayRaw;
   std::set<int> m_Lost;
   std::string m_Out;
@@ -95,9 +118,8 @@ private:
   // A reply in packets of `each` values.
   void put(const std::string& target, const std::vector<eossynckit::Value>& v, size_t each = 100)
   {
-    for (size_t i = 0; i < v.size(); i += each)
-      put(Message(target + "/list/" + std::to_string(i) + "/" + std::to_string(v.size()),
-                  {v.begin() + static_cast<std::ptrdiff_t>(i), v.begin() + static_cast<std::ptrdiff_t>(std::min(v.size(), i + each))}));
+    for (const Message& m : listReply(target, v, each))
+      put(m);
   }
   void cue(int i, int index)
   {
@@ -124,6 +146,17 @@ private:
       put(undoSteps-- > 0 ? Message(echo, {"LIVE: Undo #", 0}) : Message(echo, {"LIVE: Not able to undo event", 0}));
     else if (name == "blind" || name == "live")
       put(Message(echo, {name == "blind" ? "BLIND: " : "LIVE: ", 0}));
+  }
+  bool answerAsTaught(const Message& m)
+  {
+    for (auto f = m_Answers.rbegin(); f != m_Answers.rend(); ++f)
+      if (const auto replies = (*f)(m))
+      {
+        for (const Message& r : *replies)
+          put(r);
+        return true;
+      }
+    return false;
   }
   void answer(const Message& m)
   {
@@ -212,10 +245,12 @@ private:
             std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
           if (replyDelay)
             std::this_thread::sleep_for(std::chrono::milliseconds(replyDelay));
-          std::lock_guard<std::mutex> l(m_Lock);
           if (m->path != "/eos/ping")
+          {
+            std::lock_guard<std::mutex> l(m_Lock);
             m_Received.push_back(*m);
-          if (!silent)
+          }
+          if (!silent && !answerAsTaught(*m))
             answer(*m);
         }
         {
@@ -236,3 +271,5 @@ private:
     }
   }
 };
+
+}  // namespace eossynckit::testing

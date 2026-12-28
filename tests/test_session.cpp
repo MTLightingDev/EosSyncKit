@@ -1,14 +1,16 @@
 #include "check.h"
-#include "fake_console.h"
 
 #include <eossynckit/change_tracker.h>
 #include <eossynckit/commander.h>
 #include <eossynckit/live_show.h>
 #include <eossynckit/reader.h>
+#include <eossynckit/testing/fake_console.h>
+#include <eossynckit/write_access.h>
 
 #include <stdexcept>
 
 using namespace eossynckit;
+using eossynckit::testing::FakeConsole;
 using End = ReadResult::End;
 constexpr auto CUE = EosTarget::EOS_TARGET_CUE;
 
@@ -484,6 +486,60 @@ static void undoAndBlind()
   CHECK(c.setBlind(true, 200).end == E::NoAnswer);
 }
 
+static void writing()
+{
+  FakeConsole console;
+  Session s(quick(console));
+  CHECK(!writeAccess(s).send(Message("/eos/sub/1", {0.5f})));  // not connected
+  CHECK(s.connect());
+  const size_t before = console.received().size();
+  CHECK(writeAccess(s).send({Message("/eos/sub/1", {0.5f}), Message("/eos/macro/2/fire")}));
+  CHECK(!s.send(Message("/eos/macro/2/fire")));  // the Session itself still refuses
+  CHECK(s.request("/eos/get/version"));
+  const auto all = console.received();
+  CHECK(all.size() == before + 3 && all[before].path == "/eos/sub/1" && all[before + 1].path == "/eos/macro/2/fire");
+
+  // It waits its turn like everything else.
+  s.setMaxPerSecond(20);
+  CHECK(writeAccess(s).send(std::vector<Message>(5, Message("/eos/macro/2/fire"))) && s.queued() > 0);
+}
+
+static void taughtConsole()
+{
+  FakeConsole console;
+  std::atomic<int> fired{0};
+  console.addAnswer([&](const Message& m) -> std::optional<std::vector<Message>> {
+    if (m.path == "/eos/get/sub/count")
+      return {{Message("/eos/out/get/sub/count", {1})}};
+    if (m.path == "/eos/get/sub/index/0")
+      return eossynckit::testing::listReply("/eos/out/get/sub/3", {0, "sub-3", "Front", "", "", ""}, 4);
+    if (m.path == "/eos/macro/2/fire")
+    {
+      ++fired;
+      console.say(Message("/eos/out/event/macro/2"));
+      return std::vector<Message>{};
+    }
+    return std::nullopt;
+  });
+  // The one added last is asked first.
+  console.addAnswer([](const Message& m) -> std::optional<std::vector<Message>> {
+    if (m.path != "/eos/get/version")
+      return std::nullopt;
+    return {{Message("/eos/out/get/version", {"3.4.0.1"})}};
+  });
+  Session s(quick(console));
+  CHECK(s.connect() && s.version() == "3.4.0.1");
+  const auto subs = Reader(s).read(EosTarget::EOS_TARGET_SUB);
+  CHECK(subs.ok() && subs.rows.size() == 1 && subs.rows[0].text(2) == "Front" && subs.rows[0].fields.size() == 6);
+  CHECK(Reader(s).read(CUE, 1).ok());  // it still knows what it knew
+  int told = 0;
+  s.addHandler([&](const Message& m) { told += m.path == "/eos/out/event/macro/2"; });
+  CHECK(writeAccess(s).send(Message("/eos/macro/2/fire")));
+  for (const auto end = Clock::now() + std::chrono::seconds(2); !told && Clock::now() < end;)
+    s.tick(5);
+  CHECK(told == 1 && fired == 1);
+}
+
 int main()
 {
   reading();
@@ -505,5 +561,7 @@ int main()
   journalAndLabels();
   saving();
   undoAndBlind();
+  writing();
+  taughtConsole();
   return finish("session");
 }

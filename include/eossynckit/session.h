@@ -114,11 +114,12 @@ private:
   friend class LiveShow;
   friend class Commander;
   friend class Reader;
+  friend class WriteAccess;
   struct Impl;
   std::unique_ptr<Impl> m;
   // Every packet as it came, before joining.
   int addPacketHandler(std::function<void(const std::string&)> h);
-  bool sendUnchecked(const std::vector<Message>& messages);  // Commander only
+  bool sendUnchecked(const std::vector<Message>& messages);  // Commander and WriteAccess only
   void pump(int waitMs);                                      // tick() without connecting again
   bool cancelled() const;
   bool waitTurn();  // until nothing is queued and one more message may go out. False: no connection, or cancelled
