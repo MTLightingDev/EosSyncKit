@@ -67,6 +67,11 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     Commands" and one table of the 3.3.10 manual 0 is on, in "Eos Integration via OSC" and another table of the same manual 0
     is off. A bump, relay or Live/Blind value other than 0 or 1 is ignored, not guessed. A loaded show without a file name is still
     reported, because missing it would be worse.
+19. **`showIdentity()` keeps the show's name and its file apart.** Each save makes a new file with the date and time in its name, so
+    only the name stays the same. Only that whole ending is taken off, and once, so a show called `Gala 2026-12-31` keeps its name.
+    Eos reports a save without the date and may still name the old file for a moment, so the path stays empty until it names
+    another, for about 5 s, and then what it says is taken as right. Asking for the path is an option, off by default: older
+    Eos versions are otherwise asked only one thing at a time.
 
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -98,10 +103,16 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   cleared, and Live and Blind (2026-12-28).
 - `parseEvent` listening to the same Nomad: a macro fired, a submaster bump pressed and let go, and switching between Live and Blind
   (2026-12-28).
+- Connecting and reconnecting without waiting, with the same Nomad on the same Mac, closed and opened again: the slowest `tick(0)`
+  took 0.11 ms (2026-12-28).
+- `showIdentity()` with the same Nomad: a first save, another save, saving as a name that ends in a date, loading, clearing, and
+  Nomad closed and opened again. The name and file were right each time, with the file about 25 ms after a save (2026-12-28).
 
 ## Not tested yet
+- Whether Eos uses the same date and time, and "(untitled)" for a show that was never saved, in every language and version. Seen
+  only on 3.3.11 in English. With another word, `showIdentity()` gives it as the show's name, without a file.
 - `parseEvent` with a real relay event, and whether 0 means on or off. The unit tests use the form ETC documents.
-- Connecting without waiting with real Eos.
+- Connecting without waiting with a real console over a network.
 - `write_access` with real Eos. It sends the same way as `Commander`, which has been.
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
 - With real Eos: long macro text and loading another show during a read. The stand-in console covers both.

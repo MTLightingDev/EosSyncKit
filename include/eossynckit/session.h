@@ -4,6 +4,7 @@
 // Use a Session from one thread, and call tick() regularly. Nothing happens in between.
 #pragma once
 #include "message.h"
+#include "show_identity.h"
 
 #include <atomic>
 #include <functional>
@@ -36,6 +37,7 @@ struct SessionOptions
   std::vector<int> retryMs = {1000, 2000, 5000, 10000};  // pauses before connecting again; empty = don't
   const std::atomic<bool>* cancel = nullptr;  // set from another thread to end every wait early
   bool waitWhenReconnecting = true;  // false: tick() connects again the way beginConnect() does, without holding up its thread
+  bool askShowFile = false;          // also ask which file the show is in, for showIdentity(). One small request after each change of show
 };
 
 enum class State
@@ -81,6 +83,10 @@ public:
   ConnectError connectError() const;  // of the last connect()
   const std::string& version() const;  // such as "3.3.11.29"; "" if Eos didn't say
   const std::string& showName() const;  // as Eos last gave it; can take some seconds after connecting. "(untitled)": never saved
+  // The same show in parts: its name without a file's date and time, and its file. Without SessionOptions::askShowFile the
+  // file is known only if the show was loaded while connected, and until it is saved. A load can look like NeverSaved for a
+  // moment, because Eos clears the old show first.
+  const ShowIdentity& showIdentity() const;
   int connections() const;             // how many times it has connected. After a change, read again
   const SessionOptions& options() const;
 

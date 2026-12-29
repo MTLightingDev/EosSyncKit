@@ -111,6 +111,9 @@ while (running)
   remember the last cue fired in each list. For a relay, `relayValue` is what Eos sent: ETC's documents disagree on whether 0
   means on or off, so test it with your console.
 - To put an interrupted run back, write a journal to disk from `Commander::onWrite`: it is called before anything is sent.
+- To tell which show is open, compare `showIdentity().name`: it leaves out the date and time that Eos adds to a file's name at each
+  save, which `showName()` can include just after a load. Set `options.askShowFile = true` to also get the file. After a save its
+  path is empty until Eos names the new file.
 - After `connections()` goes up, the show may be a different one. Read everything again.
 
 ## EosSyncLib and its fixes
