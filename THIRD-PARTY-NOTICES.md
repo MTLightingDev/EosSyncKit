@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | From | https://github.com/ETCLabs/EosSyncLib |
-| Version | commit `0c4453b1b6f74c2b32459521ff346f40e44c282a`, unchanged |
+| Version | commit `d5170d7b364aecaaf9a33d686211ae144ef6d9d4`, unchanged |
 | License | MIT |
 | Used on | macOS and Windows. The build downloads it and links it into apps that use EosSyncKit |
 
