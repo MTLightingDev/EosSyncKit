@@ -62,6 +62,11 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     done in steps, and on Windows each step of `EosTcp`'s own opening waits 10 ms or more. The thread shares nothing with the
     `Session` but its result, so a `Session` can go away at any time. Reconnecting still waits unless
     `waitWhenReconnecting` is false, so existing apps never see `State::Connecting`.
+18. **`parseEvent` reports only what Eos says.** Eos names cue 0 when a cue is stopped or resumed, so the kit does too, and an app
+    that wants the real cue remembers it. A relay's value is passed on without calling it on or off: in ETC's "Supported OSC
+    Commands" and one table of the 3.3.10 manual 0 is on, in "Eos Integration via OSC" and another table of the same manual 0
+    is off. A bump, relay or Live/Blind value other than 0 or 1 is ignored, not guessed. A loaded show without a file name is still
+    reported, because missing it would be worse.
 
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -89,8 +94,13 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   (2026-12-28).
 - Connecting without waiting, on macOS against the stand-in and an address that nobody has: the slowest `tick(0)` took 0.1 ms
   (2026-12-28).
+- `parseEvent` with real messages from Nomad 3.3.11.29, recorded earlier: cues fired, stopped and resumed, the show loaded, saved and
+  cleared, and Live and Blind (2026-12-28).
+- `parseEvent` listening to the same Nomad: a macro fired, a submaster bump pressed and let go, and switching between Live and Blind
+  (2026-12-28).
 
 ## Not tested yet
+- `parseEvent` with a real relay event, and whether 0 means on or off. The unit tests use the form ETC documents.
 - Connecting without waiting with real Eos.
 - `write_access` with real Eos. It sends the same way as `Commander`, which has been.
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
