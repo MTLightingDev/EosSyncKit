@@ -547,6 +547,51 @@ static void saving()
   CHECK(!savedFileProblem(was, "/a/Show.esf3d", was).empty() && !savedFileProblem(was, "/a/Show.esf3d", "/a/Other 2026-12-21 22-32-34.esf3d").empty());
 }
 
+static void whichShow()
+{
+  using S = ShowIdentity::State;
+  const auto asked = [](FakeConsole& c) {
+    int n = 0;
+    for (const auto& m : c.received())
+      n += m.path == "/eos/get/show/path";
+    return n;
+  };
+  const std::string second = "/shows/Main 2026-01-01 00-00-02.esf3d";
+  {
+    FakeConsole console;
+    console.saved = 1;
+    std::atomic<int> replies{0};
+    console.addAnswer([&](const Message& m) -> std::optional<std::vector<Message>> {
+      if (m.path == "/eos/get/show/path" && ++replies == 2)  // the first after the save: still the old file
+        return std::vector<Message>{Message("/eos/out/get/show/path", {"/shows/Main 2026-01-01 00-00-01.esf3d"})};
+      return std::nullopt;
+    });
+    SessionOptions o = quick(console);
+    o.askShowFile = true;
+    Session s(o);
+    const auto& show = s.showIdentity();
+    CHECK(show.state == S::Unknown && s.connect());
+    CHECK(tickUntil(s, [&] { return !show.path.empty(); }) && show.state == S::Known && show.name == "Main" && show.fileName == "Main 2026-01-01 00-00-01.esf3d");
+    console.saved = 2;
+    console.say(Message("/eos/out/event/show/saved", {"/shows/Main.esf3d"}));
+    CHECK(tickUntil(s, [&] { return show.path.empty(); }) && show.name == "Main");
+    CHECK(tickUntil(s, [&] { return show.path == second; }) && asked(console) == 3);
+    // It is another connection, so perhaps another show.
+    console.drop = true;
+    CHECK(tickUntil(s, [&] { return !s.connected(); }));
+    console.drop = false;
+    CHECK(tickUntil(s, [&] { return s.connections() == 2 && show.path == second; }));
+    console.say(Message("/eos/out/event/show/cleared"));
+    CHECK(tickUntil(s, [&] { return show.state == S::NeverSaved; }) && show.name.empty() && show.path.empty() && s.showName() == "(untitled)");
+  }
+  // Without the option nothing is asked, and only a loaded show has a file.
+  FakeConsole console;
+  Session s(quick(console));
+  CHECK(s.connect() && tickUntil(s, [&] { return s.showIdentity().state == S::Known; }));
+  console.say(Message("/eos/out/event/show/loaded", {second}));
+  CHECK(tickUntil(s, [&] { return s.showIdentity().path == second; }) && s.showIdentity().name == "Main" && asked(console) == 0);
+}
+
 static void undoAndBlind()
 {
   using E = CommandResult::End;
@@ -639,6 +684,7 @@ int main()
   commands();
   journalAndLabels();
   saving();
+  whichShow();
   undoAndBlind();
   writing();
   taughtConsole();

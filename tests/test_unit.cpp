@@ -2,6 +2,7 @@
 #include "pacer.h"
 #include "packet_check.h"
 #include "packet_joiner.h"
+#include "show_tracker.h"
 
 #include <eossynckit/changes.h>
 #include <eossynckit/commander.h>
@@ -121,6 +122,84 @@ static void damaged()
   CHECK(parsed > 10000 && refused > 10000);
 }
 
+static void showNames()
+{
+  CHECK(stripSaveTime("Main 2026-12-21 22-00-00") == "Main");
+  CHECK(stripSaveTime("Tour 2026 - Week 2 2026-12-21 22-00-00") == "Tour 2026 - Week 2");
+  CHECK(stripSaveTime("Gala 2026-12-31 2026-12-21 22-00-00") == "Gala 2026-12-31");
+  CHECK(stripSaveTime("Main 2026-12-21 22-00-00 2026-12-22 09-30-00") == "Main 2026-12-21 22-00-00");  // once
+  CHECK(stripSaveTime("F\xc3\xaate 2026-12-21 23-59-59") == "F\xc3\xaate");
+  for (const char* whole : {"", "Main", "Tour 2026", "Gala 2026-12-31", "Gala 2026-12-31 20-00", "Main 2026-12-21 22:00:00", "Main 2026-12-21  22-00-00", "Main2026-12-21 22-00-00",
+                            "Main 26-12-21 22-00-00", "Main 2026-13-21 22-00-00", "Main 2026-00-21 22-00-00", "Main 2026-12-32 22-00-00", "Main 2026-12-21 24-00-00", "Main 2026-12-21 22-60-00",
+                            "Main 2026-12-21 22-00-00 b", "Main 2026-12-21 22-00-00.esf3d", " 2026-12-21 22-00-00", "2026-12-21 22-00-00"})
+    CHECK(stripSaveTime(whole) == whole);
+}
+
+// In the order and form that Eos 3.3.11 sends them.
+static void whichShow()
+{
+  using S = ShowIdentity::State;
+  const std::string name = "/eos/out/show/name", event = "/eos/out/event/show/", path = "/eos/out/get/show/path";
+  const std::string first = "/shows/Tour 2026 2026-12-21 22-00-00.esf3d", second = "/shows/Tour 2026 2026-12-21 22-05-00.esf3d";
+  auto now = Clock::now();
+  const auto later = [&] { return now += ShowTracker::kPause; };
+  const auto is = [](const ShowTracker& t, S state, const std::string& n, const std::string& p) {
+    return t.identity().state == state && t.identity().name == n && t.identity().path == p && t.identity().fileName == fileOf(p);
+  };
+  ShowTracker t;
+  CHECK(is(t, S::Unknown, "", "") && !t.shouldAsk(now));
+  // Connecting
+  t.note(Message(name, {"Tour 2026"}));
+  CHECK(is(t, S::Known, "Tour 2026", "") && t.shouldAsk(now) && !t.shouldAsk(now));
+  t.note(Message(path, {first}));
+  CHECK(is(t, S::Known, "Tour 2026", first) && !t.shouldAsk(later()));
+  t.note(Message(name, {"Tour 2026"}));  // the same again
+  CHECK(is(t, S::Known, "Tour 2026", first) && !t.shouldAsk(later()));
+  // Saving. Eos still gives the old file at first
+  t.note(Message(event + "saved", {"/shows/Tour 2026.esf3d"}));
+  CHECK(is(t, S::Known, "Tour 2026", "") && t.shouldAsk(now));
+  t.note(Message(path, {first}));
+  CHECK(is(t, S::Known, "Tour 2026", "") && !t.shouldAsk(now) && t.shouldAsk(later()));
+  t.note(Message(path, {second}));
+  CHECK(is(t, S::Known, "Tour 2026", second) && !t.shouldAsk(later()));
+  // Saving as something else, on Windows. The name can come before or after
+  const std::string gala = "D:\\Shows\\Gala 2026-12-31 2026-12-21 22-10-00.esf3d";
+  t.note(Message(event + "saved", {"D:\\Shows\\Gala 2026-12-31.esf3d"}));
+  t.note(Message(name, {"Gala 2026-12-31"}));
+  CHECK(is(t, S::Known, "Gala 2026-12-31", "") && t.shouldAsk(now));
+  t.note(Message(path, {gala}));
+  CHECK(is(t, S::Known, "Gala 2026-12-31", gala) && t.identity().fileName == "Gala 2026-12-31 2026-12-21 22-10-00.esf3d");
+  t.note(Message(name, {"Other"}));
+  t.note(Message(path, {gala}));  // too early
+  CHECK(is(t, S::Known, "Other", ""));
+  // Loading
+  t.note(Message(event + "cleared"));
+  CHECK(is(t, S::NeverSaved, "", "") && !t.shouldAsk(later()));
+  t.note(Message(path, {gala}));  // asked for before
+  CHECK(is(t, S::NeverSaved, "", ""));
+  t.note(Message(event + "loaded", {first}));
+  CHECK(is(t, S::Known, "Tour 2026", first));
+  t.note(Message(name, {"Tour 2026"}));
+  CHECK(is(t, S::Known, "Tour 2026", first) && !t.shouldAsk(later()));
+  t.note(Message(event + "loaded"));
+  CHECK(is(t, S::Unknown, "", ""));
+  t.note(Message(name, {"(untitled)"}));
+  CHECK(is(t, S::NeverSaved, "", "") && !t.shouldAsk(later()));
+  // Eos never answers, or keeps giving the same file
+  t.note(Message(event + "loaded", {first}));
+  t.note(Message(event + "saved", {"/shows/Tour 2026.esf3d"}));
+  int asks = 0;
+  for (int i = 0; i < 50; i++)
+    asks += t.shouldAsk(later());
+  CHECK(asks == ShowTracker::kMostAsks && is(t, S::Known, "Tour 2026", ""));
+  t.note(Message(path, {""}));
+  CHECK(is(t, S::Known, "Tour 2026", ""));
+  t.note(Message(path, {first}));
+  CHECK(is(t, S::Known, "Tour 2026", first));
+  t.reset();
+  CHECK(is(t, S::Unknown, "", ""));
+}
+
 int main()
 {
   damaged();
@@ -227,6 +306,9 @@ int main()
   }
   for (const char* other : {"", "/eos/out", "/eos/event/macro/1", "/eos/out/get/event/1/2", "/eos/out/notify/macro/list/0/2"})
     CHECK(!parseEvent(Message(other, {1})));
+
+  showNames();
+  whichShow();
 
   CHECK(isAtLeast("3.3.10.28", "3.3.10") && isAtLeast("4.0", "3.3.10") && isAtLeast("3.3.10", "3.3.10"));
   CHECK(!isAtLeast("3.3.9.1", "3.3.10") && !isAtLeast("", "3.3.10"));
