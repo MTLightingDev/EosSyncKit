@@ -5,6 +5,7 @@
 
 #include <eossynckit/changes.h>
 #include <eossynckit/commander.h>
+#include <eossynckit/console_event.h>
 #include <eossynckit/number.h>
 
 #include <OSCParser.h>
@@ -172,6 +173,60 @@ int main()
   c = parseChange(Message("/eos/out/notify/macro/list/2/3", {9}));
   CHECK(c && c->ranges.size() == 1);
   CHECK(!parseChange(Message("/eos/out/notify/cue")) && !parseChange(Message("/eos/out/event/show/loaded")));
+
+  // Events. Each goes through bytes, as it would from Eos
+  using Type = ConsoleEvent::Type;
+  const auto event = [](const std::string& path, std::vector<Value> args = {}) {
+    const auto m = Message::decode(Message("/eos/out/event" + path, std::move(args)).encode());
+    return m ? parseEvent(*m) : std::nullopt;
+  };
+  auto e = event("/cue/2/10.5/fire", {"Sunrise"});
+  CHECK(e && e->type == Type::CueFired && e->list == 2 && e->number.str() == "10.5" && e->label == "Sunrise");
+  e = event("/cue/1/0/fire", {""});  // the top of the list
+  CHECK(e && e->type == Type::CueFired && e->list == 1 && e->number == Number() && e->label.empty());
+  e = event("/cue/1/5/fire");
+  CHECK(e && e->type == Type::CueFired && e->label.empty());
+  e = event("/cue/3/0/stop", {""});
+  CHECK(e && e->type == Type::CueStopped && e->list == 3 && e->number == Number());
+  e = event("/cue/3/0/resume", {""});
+  CHECK(e && e->type == Type::CueResumed && e->list == 3 && e->number == Number());
+  e = event("/macro/12");
+  CHECK(e && e->type == Type::MacroFired && e->number.str() == "12");
+  e = event("/sub/4", {1});
+  CHECK(e && e->type == Type::SubBump && e->number.str() == "4" && e->on);
+  e = event("/sub/4", {0});
+  CHECK(e && e->type == Type::SubBump && !e->on);
+  for (const int value : {0, 1})
+  {
+    e = event("/relay/7/2", {value});
+    CHECK(e && e->type == Type::Relay && e->number.str() == "7" && e->group == 2 && e->relayValue == value);
+  }
+  e = event("/show/loaded", {"/shows/Example.esf3d"});
+  CHECK(e && e->type == Type::ShowLoaded && e->file == "/shows/Example.esf3d");
+  e = event("/show/loaded");
+  CHECK(e && e->type == Type::ShowLoaded && e->file.empty());
+  e = event("/show/saved", {"C:\\shows\\Example.esf3d"});
+  CHECK(e && e->type == Type::ShowSaved && e->file == "C:\\shows\\Example.esf3d");
+  e = event("/show/cleared");
+  CHECK(e && e->type == Type::ShowCleared);
+  e = event("/state", {1});
+  CHECK(e && e->type == Type::LiveOrBlind && e->live);
+  e = event("/state", {0});
+  CHECK(e && e->type == Type::LiveOrBlind && !e->live);
+
+  // Damaged, or not one of these
+  for (const char* bad : {"", "/", "/cue", "/cue/1/5", "/cue/1/fire", "/cue/x/5/fire", "/cue/0/5/fire", "/cue/-1/5/fire", "/cue/1.5/5/fire", "/cue/1/x/fire", "/cue/1/-5/fire",
+                          "/cue/1/5/fired", "/cue/1/5/1/fire", "/cue/99999999999/5/fire", "/cue/1/9999999999999/fire", "/macro", "/macro/x", "/macro/-1", "/macro/1/2", "/sub", "/sub/x",
+                          "/sub/1/2", "/relay/1", "/relay/x/1", "/relay/1/x", "/relay/1/1.5", "/relay/1/2/3", "/show", "/show/other", "/show/saved/1", "/state/1", "/locked", "/other"})
+    CHECK(!event(bad, {1}));
+  for (const char* path : {"/sub/1", "/relay/1/1", "/state"})
+  {
+    CHECK(!event(path));
+    for (const Value& v : {Value(), Value(2), Value(-1), Value(0.5), Value("text"), Value("")})
+      CHECK(!event(path, {v}));
+  }
+  for (const char* other : {"", "/eos/out", "/eos/event/macro/1", "/eos/out/get/event/1/2", "/eos/out/notify/macro/list/0/2"})
+    CHECK(!parseEvent(Message(other, {1})));
 
   CHECK(isAtLeast("3.3.10.28", "3.3.10") && isAtLeast("4.0", "3.3.10") && isAtLeast("3.3.10", "3.3.10"));
   CHECK(!isAtLeast("3.3.9.1", "3.3.10") && !isAtLeast("", "3.3.10"));

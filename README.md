@@ -45,6 +45,7 @@ is one more dependency.
 | `Session` | Connects, checks that it really is Eos, notices a dead connection, reconnects. Sends only requests for data |
 | `Reader` | Reads whole lists quickly by asking for many targets at once, and asks again for lost replies |
 | `parseChange` | Takes apart Eos's notices about what changed |
+| `parseEvent` | Takes apart what happened: cues fired, stopped or resumed, macros, submaster bumps, relays, the show loaded, saved or cleared, Live or Blind |
 | `ChangeTracker` | Says what to read again after a change, including what Eos doesn't mention |
 | `LiveShow` | EosSyncLib's own live copy of the show, fed by a `Session` |
 | `findConsoles` | Finds consoles on the network. A library of its own, which also works on Linux |
@@ -106,6 +107,9 @@ while (running)
   `Reader` still slows down by itself when Eos does. `session.load()` tells you when to leave out what can wait.
 - `ReadResult::ok()` is false if the list changed while it was read. Read it again. A read stops early, with
   `End::OtherShow`, if another show is loaded meanwhile.
+- To follow playback, call `parseEvent` in a handler added with `Session::addHandler`. Stopped and resumed cues come as cue 0, so
+  remember the last cue fired in each list. For a relay, `relayValue` is what Eos sent: ETC's documents disagree on whether 0
+  means on or off, so test it with your console.
 - To put an interrupted run back, write a journal to disk from `Commander::onWrite`: it is called before anything is sent.
 - After `connections()` goes up, the show may be a different one. Read everything again.
 
