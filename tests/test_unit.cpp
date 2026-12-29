@@ -7,6 +7,7 @@
 #include <eossynckit/changes.h>
 #include <eossynckit/commander.h>
 #include <eossynckit/console_event.h>
+#include <eossynckit/features.h>
 #include <eossynckit/number.h>
 
 #include <OSCParser.h>
@@ -133,6 +134,34 @@ static void showNames()
                             "Main 26-12-21 22-00-00", "Main 2026-13-21 22-00-00", "Main 2026-00-21 22-00-00", "Main 2026-12-32 22-00-00", "Main 2026-12-21 24-00-00", "Main 2026-12-21 22-60-00",
                             "Main 2026-12-21 22-00-00 b", "Main 2026-12-21 22-00-00.esf3d", " 2026-12-21 22-00-00", "2026-12-21 22-00-00"})
     CHECK(stripSaveTime(whole) == whole);
+}
+
+static void byVersion()
+{
+  using namespace features;
+  const auto is = [](Feature f, Support wanted, std::initializer_list<const char*> versions) {
+    for (const char* v : versions)
+      if (supports(f, v) != wanted)
+        return std::printf("%s\n", v), false;
+    return true;
+  };
+  CHECK(is(Feature::ManyRequests, Support::Yes, {"3.3.10", "3.3.10.28", "3.3.11.29", "3.4.0.1", "4.0"}));
+  CHECK(is(Feature::ManyRequests, Support::Unknown, {"3.2.1", "3.3.5.1", "3.3.9.1"}));
+  CHECK(is(Feature::ShowPath, Support::Yes, {"3.3.5", "3.3.9.1", "3.3.11.29"}) && is(Feature::ShowPath, Support::Unknown, {"2.9.1", "3.2.1", "3.3.4.9"}));
+  CHECK(is(Feature::Events, Support::Yes, {"3.3.10.28", "3.3.11.29"}) && is(Feature::Events, Support::No, {"3.2.1", "3.3.5.1", "3.3.9.1"}));
+  CHECK(is(Feature::EventDetails, Support::Yes, {"3.3.11.29", "3.4"}) && is(Feature::EventDetails, Support::No, {"3.3.5.1", "3.3.10.28"}));
+  // The table agrees with itself: every version it names gives what was seen there.
+  for (size_t i = 0; i < all().size(); i++)
+  {
+    const Fact& f = all()[i];
+    CHECK(f.feature == static_cast<Feature>(i) && !f.works.empty() && *f.source);
+    CHECK(is(f.feature, Support::Unknown, {"", "x", "0", ".3", "-1"}));
+    for (const char* v : f.works)
+      CHECK(supports(f.feature, v) == Support::Yes);
+    for (const char* v : f.missing)
+      CHECK(supports(f.feature, v) == Support::No);
+  }
+  CHECK(all().size() == static_cast<size_t>(Feature::EventDetails) + 1);
 }
 
 // In the order and form that Eos 3.3.11 sends them.
@@ -309,6 +338,7 @@ int main()
 
   showNames();
   whichShow();
+  byVersion();
 
   CHECK(isAtLeast("3.3.10.28", "3.3.10") && isAtLeast("4.0", "3.3.10") && isAtLeast("3.3.10", "3.3.10"));
   CHECK(!isAtLeast("3.3.9.1", "3.3.10") && !isAtLeast("", "3.3.10"));

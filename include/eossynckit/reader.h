@@ -28,7 +28,7 @@ struct ReadResult
   enum class End
   {
     Complete,
-    NoAnswer,  // Eos never said how many there are. Eos 3.3.5 does this for events
+    NoAnswer,  // Eos never said how many there are. Eos before 3.3.10 does this for events: see features.h
     Partial,   // some replies never came: see `missing`
     Lost,      // the connection broke, or the read was cancelled
     OtherShow  // another show was loaded, or this one cleared, meanwhile. There are no rows: read everything again

@@ -60,8 +60,8 @@ include(cmake/EosSyncLib.cmake)
 
 # Reading. Nothing in this target can change a show.
 add_library(eossynckit STATIC
-  src/change_tracker.cpp src/changes.cpp src/compat.cpp src/connection.cpp src/console_event.cpp src/live_show.cpp
-  src/message.cpp src/net.cpp src/number.cpp src/packet_joiner.cpp src/reader.cpp src/server.cpp src/session.cpp
+  src/change_tracker.cpp src/changes.cpp src/compat.cpp src/connection.cpp src/console_event.cpp src/features.cpp
+  src/live_show.cpp src/message.cpp src/net.cpp src/number.cpp src/packet_joiner.cpp src/reader.cpp src/server.cpp src/session.cpp
   src/show_identity.cpp)
 add_library(EosSyncKit::eossynckit ALIAS eossynckit)
 target_include_directories(eossynckit PUBLIC include PRIVATE src)
