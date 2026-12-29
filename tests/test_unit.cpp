@@ -229,9 +229,89 @@ static void whichShow()
   CHECK(is(t, S::Unknown, "", ""));
 }
 
+// Another host can send any number of replies that never end.
+static void joinerLimits()
+{
+  const auto part = [](const std::string& macro, int from, int total, std::vector<Value> v) {
+    return Message("/eos/out/get/macro/" + macro + "/list/" + std::to_string(from) + "/" + std::to_string(total), std::move(v)).encode();
+  };
+  const int max = static_cast<int>(PacketJoiner::kMaxOpen);
+  {
+    // One more than the limit drops the oldest, which is not the first by name
+    PacketJoiner j;
+    for (int i = max; i >= 0; i--)
+      CHECK(!j.add(part(std::to_string(i), 0, 2, {i})));
+    CHECK(!j.add(part(std::to_string(max), 1, 2, {"end"})));
+    for (int i = max - 1; i >= 0; i--)
+    {
+      const auto whole = j.add(part(std::to_string(i), 1, 2, {"end"}));
+      const auto m = whole ? Message::decode(*whole) : std::nullopt;
+      CHECK(m && m->args.size() == 2 && m->args[0].integer() == i && m->text(1) == "end");
+    }
+  }
+  {
+    // Asking again for one that is open doesn't drop another
+    PacketJoiner j;
+    for (int i = 0; i < max; i++)
+      CHECK(!j.add(part(std::to_string(i), 0, 2, {i})));
+    CHECK(!j.add(part("5", 0, 2, {5})));
+    CHECK(j.add(part("0", 1, 2, {"end"})) && j.add(part("5", 1, 2, {"end"})));
+  }
+  {
+    // A part without values drops its reply, wherever it comes
+    PacketJoiner j;
+    CHECK(!j.add(part("1", 0, 2, {1})) && !j.add(part("1", 1, 2, {})) && !j.add(part("1", 1, 2, {2})));
+    CHECK(!j.add(part("1", 0, 2, {})) && !j.add(part("1", 1, 2, {2})));
+    CHECK(j.add(part("2", 0, 0, {})));  // whole, and really empty
+  }
+  const std::string big(500 * 1024, 'x');
+  const int fit = static_cast<int>(PacketJoiner::kMaxBytes / big.size());  // this many parts, and not one more
+  const auto fill = [&](PacketJoiner& j, const std::string& macro) {
+    for (int i = 0; i < fit; i++)
+      CHECK(!j.add(part(macro, i, fit + 1, {big})));
+  };
+  {
+    // Too many bytes in one reply drop it and no other, and all of its bytes are free again
+    PacketJoiner j;
+    CHECK(!j.add(part("small", 0, 2, {1})));
+    for (int round = 0; round < 2; round++)
+    {
+      fill(j, "big");
+      CHECK(!j.add(part("big", fit, fit + 1, {big})));    // too much
+      CHECK(!j.add(part("big", fit, fit + 1, {"end"})));  // so it is gone
+    }
+    fill(j, "big");
+    const auto whole = j.add(part("big", fit, fit + 1, {"end"}));
+    const auto m = whole ? Message::decode(*whole) : std::nullopt;
+    CHECK(m && m->args.size() == static_cast<size_t>(fit) + 1 && m->text(0) == big && m->text(static_cast<size_t>(fit)) == "end");
+    fill(j, "big");  // a finished reply frees its bytes too
+    CHECK(j.add(part("small", 1, 2, {2})));
+  }
+  {
+    // A new reply that needs the room drops the oldest
+    PacketJoiner j;
+    fill(j, "old");
+    CHECK(!j.add(part("new", 0, 2, {big})));
+    CHECK(!j.add(part("old", fit, fit + 1, {"end"})));
+    CHECK(j.add(part("new", 1, 2, {"end"})));
+  }
+  {
+    // clear() forgets the replies and their bytes
+    PacketJoiner j;
+    CHECK(!j.add(part("small", 0, 2, {1})));
+    fill(j, "big");
+    j.clear();
+    CHECK(!j.add(part("small", 1, 2, {2})));
+    CHECK(!j.add(part("small", 0, 2, {1})));
+    fill(j, "big");  // would drop the older one if the bytes still counted
+    CHECK(j.add(part("small", 1, 2, {2})));
+  }
+}
+
 int main()
 {
   damaged();
+  joinerLimits();
   pacing();
   // Numbers
   CHECK(Number::parse("12.5")->thousandths == 12500);
