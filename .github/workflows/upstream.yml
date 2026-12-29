@@ -1,13 +1,14 @@
-# Tests against EosSyncLib's newest code, and says when a fallback is no longer needed. See docs/COMPATIBILITY.md.
+# For releases, like test.yml. Tests against EosSyncLib's newest code, and says when a fallback is no longer needed. See docs/COMPATIBILITY.md.
 name: Newest EosSyncLib
 on:
-  schedule:
-    - cron: "17 9 * * 1"
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   upstream:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7

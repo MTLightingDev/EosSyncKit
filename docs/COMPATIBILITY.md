@@ -60,8 +60,9 @@ Look for the name as it was **merged**, which can differ from the pull request.
 
 ## When a fix is merged
 
-Nothing has to be done: the test passes and EosSyncLib's code takes over. `.github/workflows/upstream.yml` runs all tests
-against EosSyncLib's newest code each week and shows a warning when a fallback is no longer needed. Then:
+Nothing has to be done: the test passes and EosSyncLib's code takes over. `tools/check.sh --newest` runs all
+tests against EosSyncLib's newest code and lists the fallbacks still in use. `.github/workflows/upstream.yml` does the same for each
+release, and shows a warning when a fallback is no longer needed. Then:
 
 1. Move `EOSSYNCKIT_EOSSYNCLIB_TAG` to a commit with the fix and run the tests.
 2. Keep the fallback while apps may use an older EosSyncLib. Remove it when that commit becomes the oldest supported.
