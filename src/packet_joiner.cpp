@@ -2,6 +2,7 @@
 
 #include <OSCParser.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 
@@ -22,6 +23,24 @@ struct Args
 
 }  // namespace
 
+void PacketJoiner::clear()
+{
+  m_Open.clear();
+  m_Bytes = 0;
+  m_Next = 0;
+}
+
+void PacketJoiner::drop(Replies::iterator o)
+{
+  m_Bytes -= o->second.bytes;
+  m_Open.erase(o);
+}
+
+void PacketJoiner::dropOldest()
+{
+  drop(std::min_element(m_Open.begin(), m_Open.end(), [](const auto& a, const auto& b) { return a.second.order < b.second.order; }));
+}
+
 std::optional<std::string> PacketJoiner::add(const std::string& packet)
 {
   static const std::string get = "/eos/out/get/";
@@ -38,22 +57,31 @@ std::optional<std::string> PacketJoiner::add(const std::string& packet)
   const size_t count = Args(packet).count;
   if (from == 0)
   {
-    m_Open.erase(target);  // asked again before the first answer was complete
+    if (const auto old = m_Open.find(target); old != m_Open.end())
+      drop(old);  // asked again before the first answer was complete
     if (count >= total)
       return packet;
-    m_Open[target] = {{packet}, count};
+    if (!count || packet.size() > kMaxBytes)
+      return std::nullopt;
+    while (m_Open.size() >= kMaxOpen || m_Bytes + packet.size() > kMaxBytes)
+      dropOldest();
+    m_Open[target] = {{packet}, count, packet.size(), m_Next++};
+    m_Bytes += packet.size();
     return std::nullopt;
   }
   const auto o = m_Open.find(target);
   if (o == m_Open.end())
     return std::nullopt;  // its beginning is missing: whoever asked gets no answer, and asks again
-  if (o->second.values != from)
+  // A part is missing, or this one adds nothing and could be repeated forever, or it is too much.
+  if (o->second.values != from || !count || m_Bytes + packet.size() > kMaxBytes)
   {
-    m_Open.erase(o);
+    drop(o);
     return std::nullopt;
   }
   o->second.packets.push_back(packet);
   o->second.values += count;
+  o->second.bytes += packet.size();
+  m_Bytes += packet.size();
   if (o->second.values < total)
     return std::nullopt;
 
@@ -63,7 +91,7 @@ std::optional<std::string> PacketJoiner::add(const std::string& packet)
     const Args a(part);
     w.AddOSCArgList(a.list.get(), a.count);
   }
-  m_Open.erase(o);
+  drop(o);
   size_t size = 0;
   std::unique_ptr<char[]> buf(w.Create(size));
   return buf ? std::optional<std::string>(std::string(buf.get(), size)) : std::nullopt;
