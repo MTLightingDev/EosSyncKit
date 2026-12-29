@@ -72,6 +72,9 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
     Eos reports a save without the date and may still name the old file for a moment, so the path stays empty until it names
     another, for about 5 s, and then what it says is taken as right. Asking for the path is an option, off by default: older
     Eos versions are otherwise asked only one thing at a time.
+20. **One table says what can be read from each version** (`src/features.cpp`), with where each fact was seen. It answers "unknown"
+    where nobody has looked, not "no". Newer versions than any tried count as having what the last one had. It is only about
+    reading; what Eos can be told to do belongs with the code that tells it. `Reader`'s limit before 3.3.10 comes from it too.
 
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -111,6 +114,7 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 ## Not tested yet
 - Whether Eos uses the same date and time, and "(untitled)" for a show that was never saved, in every language and version. Seen
   only on 3.3.11 in English. With another word, `showIdentity()` gives it as the show's name, without a file.
+- Reading from Eos versions other than 3.2.1, 3.3.5, 3.3.10 and 3.3.11. For 3.2.1, whether it gives the show's path.
 - `parseEvent` with a real relay event, and whether 0 means on or off. The unit tests use the form ETC documents.
 - Connecting without waiting with a real console over a network.
 - `write_access` with real Eos. It sends the same way as `Commander`, which has been.

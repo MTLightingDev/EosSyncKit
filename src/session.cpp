@@ -1,6 +1,7 @@
 #include "eossynckit/session.h"
 
 #include "connection.h"
+#include "eossynckit/features.h"
 #include "net.h"
 #include "pacer.h"
 #include "packet_check.h"
@@ -438,7 +439,8 @@ bool Session::caughtUpSince(Clock::time_point t)
 double Session::usualPingMs() const { return m->pacer.usual(); }
 int Session::suggestedWindow() const
 {
-  const int cap = m->opt.readWindow > 0 ? m->opt.readWindow : isAtLeast(m->version, "3.3.10") ? 100 : 1;
+  const bool many = features::supports(features::Feature::ManyRequests, m->version) == features::Support::Yes;
+  const int cap = m->opt.readWindow > 0 ? m->opt.readWindow : many ? 100 : 1;
   return m->pacer.window(Clock::now(), cap);
 }
 

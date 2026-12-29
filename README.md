@@ -47,6 +47,7 @@ is one more dependency.
 | `parseChange` | Takes apart Eos's notices about what changed |
 | `parseEvent` | Takes apart what happened: cues fired, stopped or resumed, macros, submaster bumps, relays, the show loaded, saved or cleared, Live or Blind |
 | `ChangeTracker` | Says what to read again after a change, including what Eos doesn't mention |
+| `features` | Says what can be read from each version of Eos: yes, no, or not known |
 | `LiveShow` | EosSyncLib's own live copy of the show, fed by a `Session` |
 | `findConsoles` | Finds consoles on the network. A library of its own, which also works on Linux |
 | `compat` | Fixes EosSyncLib doesn't have yet, used only while it lacks them |
@@ -111,6 +112,8 @@ while (running)
   remember the last cue fired in each list. For a relay, `relayValue` is what Eos sent: ETC's documents disagree on whether 0
   means on or off, so test it with your console.
 - To put an interrupted run back, write a journal to disk from `Commander::onWrite`: it is called before anything is sent.
+- To find out what a console can be asked, use `features::supports(feature, session.version())`. Events can be read from Eos 3.3.10,
+  and what they do and when from 3.3.11. `Unknown` means that nobody has checked: try it, with a time limit.
 - To tell which show is open, compare `showIdentity().name`: it leaves out the date and time that Eos adds to a file's name at each
   save, which `showName()` can include just after a load. Set `options.askShowFile = true` to also get the file. After a save its
   path is empty until Eos names the new file.
