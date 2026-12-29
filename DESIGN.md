@@ -118,6 +118,8 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   UndefinedBehaviorSanitizer and ThreadSanitizer, and the whole console search against a stand-in. With GCC, AddressSanitizer needs
   `ASAN_OPTIONS=detect_stack_use_after_return=0`, or the unit tests take minutes. It also connected to Nomad 3.3.11.29 on that Mac and
   read an empty cue list (2026-12-28).
+- Windows with real Eos, tested by the developer (recorded 2026-12-28): finding the console, connecting, reading a large show,
+  pulling the network cable, reconnecting, and loading another show.
 
 ## Not tested yet
 - Whether Eos uses the same date and time, and "(untitled)" for a show that was never saved, in every language and version. Seen
