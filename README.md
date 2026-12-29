@@ -145,6 +145,11 @@ ctest --test-dir build --output-on-failure
 The tests use a stand-in console on this computer and never contact a real one. To try a real console without changing
 anything: `build/eossynckit-list-cues [address] [cue list]`.
 
+Before pushing, run **Check before pushing** in CLion, or `tools/check.sh`. It builds and runs the tests on a
+Mac, and compiles for Windows if mingw-w64 is installed. To do this at every push, run `git config core.hooksPath tools/hooks` once.
+GitHub runs the full suite, with the tests on Windows and Linux, only for pull requests with the label `release`.
+A maintainer can also start it by hand for a branch.
+
 ### Tested with
 
 | | macOS | Windows |
