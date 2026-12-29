@@ -35,13 +35,15 @@ struct SessionOptions
   int deadMs = 12000;              // silence after which the connection counts as lost; 0 = never
   std::vector<int> retryMs = {1000, 2000, 5000, 10000};  // pauses before connecting again; empty = don't
   const std::atomic<bool>* cancel = nullptr;  // set from another thread to end every wait early
+  bool waitWhenReconnecting = true;  // false: tick() connects again the way beginConnect() does, without holding up its thread
 };
 
 enum class State
 {
   Closed,     // not connected yet, or closed by the app
   Connected,
-  Lost        // the connection broke; tick() tries again if retryMs has pauses
+  Lost,       // the connection broke; tick() tries again if retryMs has pauses
+  Connecting  // only after beginConnect(), or with waitWhenReconnecting = false: tick() is working on it
 };
 
 // Why connect() failed. After NotEos, another port or framing may still work.
@@ -67,6 +69,11 @@ public:
 
   // Connects and waits for Eos to answer. False: see lastError().
   bool connect();
+  // The same without waiting: returns at once with State::Connecting, and tick() does the rest. It ends in Connected, or if
+  // it fails in the state from before: Closed, or Lost, after which tick() tries again. See lastError() then. Does nothing
+  // when connected or connecting. A short-lived thread looks up the name and opens the connection; callbacks still come
+  // from tick(). Calling connect() meanwhile waits for this attempt.
+  void beginConnect();
   void close();
   State state() const;
   bool connected() const { return state() == State::Connected; }
@@ -77,7 +84,8 @@ public:
   int connections() const;             // how many times it has connected. After a change, read again
   const SessionOptions& options() const;
 
-  // Handles what has arrived, waiting up to `waitMs` for something. Can take longer while it connects again.
+  // Handles what has arrived, waiting up to `waitMs` for something. Can take longer while it connects again, unless
+  // SessionOptions::waitWhenReconnecting is false.
   void tick(int waitMs = 10);
 
   // How the console is doing. A Reader takes care of this by itself; use it for anything else that can wait.
@@ -116,12 +124,15 @@ private:
   friend class Reader;
   friend class WriteAccess;
   struct Impl;
+  struct Attempt;
   std::unique_ptr<Impl> m;
   // Every packet as it came, before joining.
   int addPacketHandler(std::function<void(const std::string&)> h);
   bool sendUnchecked(const std::vector<Message>& messages);  // Commander and WriteAccess only
   void pump(int waitMs);                                      // tick() without connecting again
   bool cancelled() const;
+  void startConnecting(bool wait);
+  void keepConnecting(int waitMs);  // one step
   bool waitTurn();  // until nothing is queued and one more message may go out. False: no connection, or cancelled
 };
 

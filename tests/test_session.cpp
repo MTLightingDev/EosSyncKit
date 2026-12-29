@@ -292,6 +292,84 @@ static void connecting()
   CHECK(s.state() == State::Closed && !s.send(Message("/eos/get/version")));
 }
 
+// Calls tick(0) until `done`, and counts those that took too long. A busy computer can cause one or two by itself.
+template <class F>
+static bool tickUntil(Session& s, F done, int timeoutMs = 5000)
+{
+  int slow = 0;
+  double slowest = 0;
+  bool ok = done();
+  for (const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs); !ok && Clock::now() < end; ok = done())
+  {
+    const auto began = Clock::now();
+    s.tick(0);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+    slow += ms > 20, slowest = std::max(slowest, ms);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::printf("  slowest tick(0): %.1f ms\n", slowest);
+  CHECK(slow <= 2 && slowest < 250);
+  return ok;
+}
+
+static void connectingWithoutWaiting()
+{
+  using States = std::vector<State>;
+  FakeConsole console;
+  SessionOptions o = quick(console);
+  o.waitWhenReconnecting = false;
+  States states;
+  {
+    Session s(o);
+    s.onState([&](State x) { states.push_back(x); });
+    s.beginConnect();
+    s.beginConnect();  // does nothing
+    CHECK(s.state() == State::Connecting && !s.connected() && !s.send(Message("/eos/get/version")));
+    CHECK(tickUntil(s, [&] { return s.connected(); }) && s.version() == "3.3.11.29" && s.showName() == "Main" && s.connections() == 1);
+    CHECK(Reader(s).read(CUE, 1).ok());
+    // Eos goes away and stays silent for a few attempts, then comes back.
+    console.silent = true;
+    console.drop = true;
+    int lost = 0;
+    s.onState([&](State x) { states.push_back(x), lost += x == State::Lost; });
+    CHECK(tickUntil(s, [&] { return lost == 3; }) && s.connectError() == ConnectError::NotEos);
+    console.silent = false;
+    CHECK(tickUntil(s, [&] { return s.connected(); }) && s.connections() == 2);
+    CHECK((states == States{State::Connecting, State::Connected, State::Lost, State::Connecting, State::Lost, State::Connecting, State::Lost, State::Connecting, State::Connected}));
+  }
+
+  // connect() finishes what beginConnect() began.
+  Session both(o);
+  both.beginConnect();
+  CHECK(both.connect() && both.connections() == 1);
+  both.close();
+  // Closing in the middle, also from a callback.
+  both.beginConnect();
+  both.close();
+  CHECK(both.state() == State::Closed);
+  both.addHandler([&](const Message&) { both.close(); });
+  both.beginConnect();
+  CHECK(tickUntil(both, [&] { return both.state() == State::Closed; }));
+  { Session gone(o); gone.beginConnect(); }  // destroyed while its thread is at work
+
+  // Failing. The first attempt isn't repeated, as with connect(). 192.0.2.1 is reserved for documentation: nobody has it.
+  o.connectMs = 400;
+  auto fails = [&](const std::string& host, unsigned short port) {
+    SessionOptions f = o;
+    f.host = host, f.port = port;
+    Session s(f);
+    s.beginConnect();
+    CHECK(tickUntil(s, [&] { return s.state() != State::Connecting; }) && s.state() == State::Closed && !s.lastError().empty());
+    return s.connectError();
+  };
+  CHECK(fails("192.0.2.1", 3037) == ConnectError::NoAnswer);
+  CHECK(fails("127.0.0.1", 1) == ConnectError::NoAnswer);
+  CHECK(fails("eossynckit-test.invalid", 3037) == ConnectError::UnknownHost);
+  FakeConsole notEos;
+  notEos.isEos = false;
+  CHECK(fails("127.0.0.1", notEos.start()) == ConnectError::NotEos);
+}
+
 static void deadConnection()
 {
   FakeConsole console;
@@ -553,6 +631,7 @@ int main()
   tracking();
   liveShowFollows();
   connecting();
+  connectingWithoutWaiting();
   deadConnection();
   refusing();
   damagedMessages();
