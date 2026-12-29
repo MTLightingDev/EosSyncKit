@@ -146,7 +146,9 @@ The tests use a stand-in console on this computer and never contact a real one. 
 anything: `build/eossynckit-list-cues [address] [cue list]`.
 
 Before pushing, run **Check before pushing** in CLion, or `tools/check.sh`. It builds and runs the tests on a
-Mac, and compiles for Windows if mingw-w64 is installed. To do this at every push, run `git config core.hooksPath tools/hooks` once.
+Mac, and compiles for Windows if mingw-w64 is installed. It also builds and tests on Linux if a [Lima](https://lima-vm.io) virtual
+machine called `eossynckit` exists, starting it and shutting it down as needed; [tools/check.sh](tools/check.sh) says how to make
+one. To do this at every push, run `git config core.hooksPath tools/hooks` once.
 GitHub runs the full suite, with the tests on Windows and Linux, only for pull requests with the label `release`.
 A maintainer can also start it by hand for a branch.
 
@@ -158,8 +160,8 @@ A maintainer can also start it by hand for a branch.
 | Apex, Eos 3.3.10 | Yes | Yes | No |
 | ETCnomad 3.3.11, on the same computer | Yes, finding, connecting and reading | No | Only connecting |
 
-On the consoles: finding them, connecting, reading, following changes, and writing with `Commander`. The automated tests also
-run on both systems for each change. Console search on Linux hasn't been tried with a real console. [DESIGN.md](DESIGN.md)
+On the consoles: finding them, connecting, reading, following changes, and writing with `Commander`. The automated tests
+run on all three systems. Console search on Linux hasn't been tried with a real console. [DESIGN.md](DESIGN.md)
 lists what else hasn't been tested. Try anything that writes on a copy of a show first.
 
 ## License
