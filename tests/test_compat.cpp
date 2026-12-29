@@ -6,6 +6,10 @@
 #include <eossynckit/testing/fake_console.h>
 
 #include <stdexcept>
+#include <thread>
+#ifndef _WIN32
+#include <csignal>
+#endif
 
 using namespace eossynckit;
 using eossynckit::testing::FakeConsole;
@@ -54,8 +58,48 @@ static bool knowsPeer(compat::Preference p)
   return false;
 }
 
+// Sending to an Eos that has gone must not end the app, nor change what the app does with signals.
+static void sendingToNobody()
+{
+  EosLog log;
+#ifndef _WIN32
+  struct sigaction before{}, after{};
+  CHECK(sigaction(SIGPIPE, nullptr, &before) == 0 && before.sa_handler == SIG_DFL);
+#endif
+  for (const bool fromServer : {false, true})
+  {
+    std::unique_ptr<EosTcpServer> server;
+    std::unique_ptr<EosTcp> client(EosTcp::Create());
+    for (unsigned short port = 41100; port < 41200; port++)
+    {
+      server = makeTcpServer();
+      if (server->Initialize(log, "127.0.0.1", port) && client->Initialize(log, "127.0.0.1", port))
+        break;
+      client->Shutdown();
+    }
+    Client c = accept(*server, log, 1000);
+    client->Tick(log);
+    CHECK(c.tcp && client->GetConnectState() == EosTcp::CONNECT_CONNECTED);
+    if (!c.tcp)
+      continue;
+    EosTcp& stays = fromServer ? *c.tcp : *client;
+    (fromServer ? *client : *c.tcp).Shutdown();
+    bool sent = true;
+    for (int i = 0; i < 50 && sent; i++)  // the first goes out before the answer that nobody is there
+    {
+      sent = stays.Send(log, "x", 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(!sent && stays.GetConnectState() == EosTcp::CONNECT_NOT_CONNECTED);
+  }
+#ifndef _WIN32
+  CHECK(sigaction(SIGPIPE, nullptr, &after) == 0 && after.sa_handler == SIG_DFL);
+#endif
+}
+
 int main()
 {
+  sendingToNobody();
   std::fputs(compat::reportText().c_str(), stdout);
   using P = compat::Preference;
   for (const auto& s : compat::report())

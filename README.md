@@ -55,7 +55,7 @@ is one more dependency.
 | `WriteAccess` | Sends any message, for libraries that add their own kind of writing. **Can change a show and what is on stage.** Also a separate library |
 | `testing::FakeConsole` | A stand-in console for tests, which can be taught more answers. Never part of an app |
 
-macOS and Windows, like EosSyncLib. On Linux only the console search is available. Version 0.1: the API can still change.
+macOS and Windows, like EosSyncLib. Also Linux, as best effort for servers. Version 0.1: the API can still change.
 
 ## Use it
 
@@ -73,7 +73,7 @@ To test against the stand-in console, set `EOSSYNCKIT_TESTING` to `ON` before `F
 `EosSyncKit::testing` to the tests only. `FakeConsole::addAnswer` teaches it what it doesn't know.
 
 To only find consoles, link `EosSyncKit::discovery`. With `-DEOSSYNCKIT_DISCOVERY_ONLY=ON` nothing else is built and EosSyncLib
-isn't downloaded. On Linux that is always so.
+isn't downloaded.
 
 ```cpp
 #include <eossynckit/change_tracker.h>
@@ -152,11 +152,11 @@ A maintainer can also start it by hand for a branch.
 
 ### Tested with
 
-| | macOS | Windows |
-|---|---|---|
-| Ion Classic, Eos 3.2.1 | Yes | Yes |
-| Apex, Eos 3.3.10 | Yes | Yes |
-| ETCnomad 3.3.11, on the same computer | Yes, finding, connecting and reading | No |
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Ion Classic, Eos 3.2.1 | Yes | Yes | No |
+| Apex, Eos 3.3.10 | Yes | Yes | No |
+| ETCnomad 3.3.11, on the same computer | Yes, finding, connecting and reading | No | Only connecting |
 
 On the consoles: finding them, connecting, reading, following changes, and writing with `Commander`. The automated tests also
 run on both systems for each change. Console search on Linux hasn't been tried with a real console. [DESIGN.md](DESIGN.md)

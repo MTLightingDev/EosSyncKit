@@ -5,7 +5,7 @@
 - EosSyncLib stays as released. Its own code is preferred wherever it works.
 - An app that only reads can't change a show by accident.
 
-**Not goals:** song or cue rules, show files, user interface, Linux apart from the console search (EosSyncLib doesn't support it).
+**Not goals:** song or cue rules, show files, user interface.
 
 ## How it works
 
@@ -75,6 +75,10 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 20. **One table says what can be read from each version** (`src/features.cpp`), with where each fact was seen. It answers "unknown"
     where nobody has looked, not "no". Newer versions than any tried count as having what the last one had. It is only about
     reading; what Eos can be told to do belongs with the code that tells it. `Reader`'s limit before 3.3.10 comes from it too.
+21. **Linux builds everything, as best effort for servers.** This replaces the limit in 14; an app can still build only the search.
+    EosSyncLib's Mac code is used unchanged, with the two things that Linux lacks beside it in `cmake/linux`: the Mac clock, and a
+    way to send without SIGPIPE, which would end the app when Eos has gone. That is a flag on each send. Ignoring the signal
+    is simpler, but would change it for the whole app.
 
 ## Tested (2026-12-26 on macOS, unless it says otherwise)
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
@@ -110,6 +114,10 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   took 0.11 ms (2026-12-28).
 - `showIdentity()` with the same Nomad: a first save, another save, saving as a name that ends in a date, loading, clearing, and
   Nomad closed and opened again. The name and file were right each time, with the file about 25 ms after a save (2026-12-28).
+- Linux: Ubuntu 24.04 on ARM, in a virtual machine on a Mac. All tests pass with GCC 13 and Clang 18, with AddressSanitizer,
+  UndefinedBehaviorSanitizer and ThreadSanitizer, and the whole console search against a stand-in. With GCC, AddressSanitizer needs
+  `ASAN_OPTIONS=detect_stack_use_after_return=0`, or the unit tests take minutes. It also connected to Nomad 3.3.11.29 on that Mac and
+  read an empty cue list (2026-12-28).
 
 ## Not tested yet
 - Whether Eos uses the same date and time, and "(untitled)" for a show that was never saved, in every language and version. Seen
@@ -121,4 +129,4 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 - Whether Eos gives the show's name again after another show is loaded. `Session::showName` also takes it from the notice.
 - With real Eos: long macro text and loading another show during a read. The stand-in console covers both.
 - Adaptive pacing on a console that is busy running a show, and `maxPerSecond` on an old one. The right limit isn't known.
-- Console search from Linux with real Eos.
+- Linux with a console, on an Intel or AMD computer, and with a real show. Console search from Linux with real Eos.

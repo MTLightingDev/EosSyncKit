@@ -20,6 +20,9 @@ for testing or if a test turns out to be wrong; it affects objects made afterwar
   127.0.0.1. On Windows EosSyncLib was always right, so there is no fallback.
 - **`status-uninitialized-name`:** use `compat::kSyncUninitialized`.
 
+On Linux, `cmake/EosSyncLib.cmake` also puts `cmake/linux/eossynclib_linux.h` in front of each EosSyncLib file, because EosSyncLib has
+no Linux code. That isn't one of the fixes above: there is nothing to choose between until EosSyncLib supports Linux. Remove it then.
+
 ## Adding a fix that changes behaviour
 
 1. Write the fallback using only EosSyncLib's public interface. Its classes are mostly virtual, so `EosTcp`,
