@@ -29,7 +29,7 @@ endif()
 if(WIN32)
   set(_os Win)
 else()
-  set(_os Mac)
+  set(_os Mac)  # on Linux too, see below
 endif()
 add_library(eossynclib STATIC
   ${_src}/EosLog.cpp ${_src}/EosOsc.cpp ${_src}/EosSyncLib.cpp ${_src}/EosTcp.cpp ${_src}/EosTimer.cpp ${_src}/EosUdp.cpp
@@ -39,6 +39,11 @@ target_compile_features(eossynclib PUBLIC cxx_std_17)
 if(WIN32)
   target_compile_definitions(eossynclib PUBLIC WIN32 _CRT_SECURE_NO_WARNINGS _WINSOCK_DEPRECATED_NO_WARNINGS)
   target_link_libraries(eossynclib PUBLIC ws2_32 winmm iphlpapi)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # EosSyncLib supports macOS and Windows only. Its Mac code needs two things that Linux hasn't got: they are in linux/.
+  target_include_directories(eossynclib PRIVATE ${CMAKE_CURRENT_LIST_DIR}/linux)
+  target_compile_options(eossynclib PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/linux/eossynclib_linux.h)
 endif()
 if(MSVC)
   target_compile_options(eossynclib PRIVATE /w)

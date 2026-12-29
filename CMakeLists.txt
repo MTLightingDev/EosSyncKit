@@ -15,8 +15,8 @@ option(EOSSYNCKIT_BUILD_TOOLS "Build the command-line tools and examples" ${EOSS
 option(EOSSYNCKIT_TESTING "Offer EosSyncKit::testing, a stand-in console for tests" OFF)
 option(EOSSYNCKIT_DISCOVERY_ONLY "Build only the console search, which doesn't need EosSyncLib" OFF)
 set(_discovery_only ${EOSSYNCKIT_DISCOVERY_ONLY})
-if(NOT APPLE AND NOT WIN32 AND NOT _discovery_only)
-  message(STATUS "EosSyncKit: only EosSyncKit::discovery is available here, because EosSyncLib supports macOS and Windows only.")
+if(NOT APPLE AND NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT _discovery_only)
+  message(STATUS "EosSyncKit: only EosSyncKit::discovery is available here. The rest needs macOS, Windows or Linux.")
   set(_discovery_only ON)
 endif()
 
@@ -34,7 +34,7 @@ function(eossynckit_settings target)
   endif()
 endfunction()
 
-# Finding consoles. It must not use EosSyncLib, so that it also builds on Linux.
+# Finding consoles. It must not use EosSyncLib, so that it also builds where EosSyncLib doesn't.
 add_library(eossynckit_discovery STATIC src/discovery.cpp)
 add_library(EosSyncKit::discovery ALIAS eossynckit_discovery)
 target_include_directories(eossynckit_discovery PUBLIC include)
