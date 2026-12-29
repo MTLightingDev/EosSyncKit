@@ -131,6 +131,9 @@ CMake target is used if it exists first.
 | `accept-peer-address` | [#14](https://github.com/ETCLabs/EosSyncLib/pull/14) | On macOS, a TCP server can't tell who connected |
 | `status-uninitialized-name` | [#12](https://github.com/ETCLabs/EosSyncLib/pull/12) | A misspelled name, whose correction would break code using either |
 
+The default commit, `d5170d7`, has #12 and #14, and also [#15](https://github.com/ETCLabs/EosSyncLib/pull/15), which stops
+`EosOsc::SendPacket` reading past a packet. So only the fallback for #13 is used with it; the others stay for older commits.
+
 Once EosSyncLib has a fix, its own code is used, with no change to your app. `eossynckit-compat` shows which is in use.
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) explains how, and how to add the next one.
 

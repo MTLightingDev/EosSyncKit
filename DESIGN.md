@@ -26,8 +26,9 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
    waiting (see 8), never more than 100, and only 1 before Eos 3.3.10 or if the version is unknown, as a precaution.
 3. **Writing is a separate library,** and `Session::send` refuses anything but requests for data.
 4. **EosSyncLib is downloaded at a fixed commit,** so a build doesn't change by itself.
-5. **`LiveShow` overrides `EosOsc::SendPacket`.** The original logs a packet using its framed length and reads past its
-   end. Found with AddressSanitizer at commit 0c4453b; not reported upstream yet.
+5. **`LiveShow` overrides `EosOsc::SendPacket`,** to take EosSyncLib's packets before they are framed. Before #15 the original
+   also logged a packet using its framed length and read past its end. Found with AddressSanitizer at commit 0c4453b; fixed by
+   #15, merged 2026-12-29.
 6. **No C or Swift interface here for now.** Swift can't use `Session` directly (checked with Swift 6.4), so Glow Tape has
    a small C interface of its own for the parts it uses. A shared one can wait for a second Swift app.
 7. **Open source, MIT, copyright Proactive LLC,** developer credit MTLightingDev. EosSyncLib is MIT too, so nothing
@@ -38,7 +39,8 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
    guessing how Eos tracks.
 10. **Packets are checked before EosSyncLib parses them** (`src/packet_check.h`). `OSCArgument` trusts a blob's length and
    that text has an end, so a damaged packet makes it read outside the packet and can crash the app. Such a message is
-   ignored, with a warning in the log. Found with random damage at commit 0c4453b; not reported upstream yet.
+   ignored, with a warning in the log. Found with random damage at commit 0c4453b, still there at d5170d7; not reported
+   upstream yet.
 11. **A read stops when another show is loaded,** and waits until the replies about the old one have passed, so the next read
     can't take them for its own. A read that gets no answer at all is tried twice, because the one reply that says how
     many there are can be lost. Both were first written in Glow Tape.
@@ -84,6 +86,9 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
 - All tests, against EosSyncLib 0c4453b, with #13, with #14, and with #12, #13 and #14 together.
 - AddressSanitizer and UndefinedBehaviorSanitizer, with none and with all of the fixes.
 - Windows: everything compiles with MinGW-w64. On GitHub, everything compiles with Visual Studio and all tests pass (2026-12-28).
+- EosSyncLib d5170d7, which has #12, #14 and #15 but not #13 (2026-12-29): all tests, also with AddressSanitizer and
+  UndefinedBehaviorSanitizer, and everything compiles for Windows with MinGW-w64. `eossynckit-compat` uses EosSyncLib's own
+  code for #12 and #14, and the fallback for #13.
 - Nomad 3.3.11.29 on the same Mac: connecting, the version, and reading one small cue list (13 cues) with `eossynckit-list-cues`.
 - The same Nomad with a large show, through a test branch of Lighting Song Library Manager: 2,755 rows (cue lists, event
   lists, cues, events) were the same as the app's own reader gave, in 17.1 s against 18.4 s. A connection cut during a

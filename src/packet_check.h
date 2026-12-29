@@ -1,5 +1,6 @@
-// EosSyncLib (0c4453b) trusts what a packet says about itself: a blob's length, and that text has an end. A damaged packet
-// makes it read outside the packet, which can crash the app. So packets are checked here before EosSyncLib parses them.
+// EosSyncLib (0c4453b to d5170d7) trusts what a packet says about itself: a blob's length, and that text has an end. A
+// damaged packet makes it read outside the packet, which can crash the app. So packets are checked here before EosSyncLib
+// parses them.
 #pragma once
 #include <cstdint>
 #include <string>

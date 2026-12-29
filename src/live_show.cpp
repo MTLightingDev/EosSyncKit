@@ -41,8 +41,8 @@ private:
   std::string m_Given;
 };
 
-// Takes EosSyncLib's packets before they are framed. That is all this needs, and it also steps around EosOsc's own
-// SendPacket, which logs each packet with the length of its frame and so reads past the end of it.
+// Takes EosSyncLib's packets before they are framed: that is all this needs. It also steps around EosOsc's own SendPacket,
+// which before ETCLabs/EosSyncLib#15 logged each packet with the length of its frame and so read past the end of it.
 class Sender : public EosOsc
 {
 public:

@@ -8,7 +8,7 @@ endif()
 
 set(EOSSYNCKIT_EOSSYNCLIB_DIR "" CACHE PATH "An EosSyncLib checkout to use instead of downloading one")
 set(EOSSYNCKIT_EOSSYNCLIB_REPOSITORY "https://github.com/ETCLabs/EosSyncLib.git" CACHE STRING "Where EosSyncLib comes from")
-set(EOSSYNCKIT_EOSSYNCLIB_TAG "0c4453b1b6f74c2b32459521ff346f40e44c282a" CACHE STRING "The EosSyncLib commit to use")
+set(EOSSYNCKIT_EOSSYNCLIB_TAG "d5170d7b364aecaaf9a33d686211ae144ef6d9d4" CACHE STRING "The EosSyncLib commit to use")
 
 if(EOSSYNCKIT_EOSSYNCLIB_DIR)
   set(_root "${EOSSYNCKIT_EOSSYNCLIB_DIR}")
