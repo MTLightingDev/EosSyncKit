@@ -56,13 +56,13 @@ is one more dependency.
 | `WriteAccess` | Sends any message, for libraries that add their own kind of writing. **Can change a show and what is on stage.** Also a separate library |
 | `testing::FakeConsole` | A stand-in console for tests, which can be taught more answers. Never part of an app |
 
-macOS and Windows, like EosSyncLib. Also Linux, as best effort for servers. Version 0.1: the API can still change.
+macOS and Windows, like EosSyncLib. Also Linux, as best effort for servers. Version 1.0.
 
 ## Use it
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/EosSyncKit.git GIT_TAG <commit>)
+FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/EosSyncKit.git GIT_TAG v1.0.0)
 FetchContent_MakeAvailable(EosSyncKit)
 target_link_libraries(my_app PRIVATE EosSyncKit::eossynckit)   # and EosSyncKit::commands to type commands
 ```
@@ -72,6 +72,9 @@ an app that types commands, sets labels or saves should use `Commander`.
 
 To test against the stand-in console, set `EOSSYNCKIT_TESTING` to `ON` before `FetchContent_MakeAvailable`, and link
 `EosSyncKit::testing` to the tests only. `FakeConsole::addAnswer` teaches it what it doesn't know.
+
+`findConsoles` keeps up to 32 addresses for each console. Give another number as its last argument to keep more or fewer:
+`findConsoles(2000, note, 64)`.
 
 To only find consoles, link `EosSyncKit::discovery`. With `-DEOSSYNCKIT_DISCOVERY_ONLY=ON` nothing else is built and EosSyncLib
 isn't downloaded.

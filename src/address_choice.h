@@ -29,7 +29,10 @@ inline void chooseAddresses(std::vector<FoundConsole>& consoles, const std::vect
 
   std::map<std::string, int> listed;  // address -> how many consoles list it
   std::vector<std::string> wanted;    // every console's first address, then every second one: all get a turn
-  for (size_t k = 0; k < kMaxAddresses; k++)
+  size_t most = 0;
+  for (const auto& c : consoles)
+    most = std::max(most, c.ips.size());
+  for (size_t k = 0; k < most; k++)
     for (const auto& c : consoles)
       if (k < c.ips.size() && ++listed[c.ips[k]] == 1 && isWorthTrying(c.ips[k], own))
         wanted.push_back(c.ips[k]);

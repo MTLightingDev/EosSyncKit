@@ -125,6 +125,9 @@ app ── Reader, ChangeTracker, parseChange, LiveShow, Commander
   read an empty cue list (2026-12-28).
 - Windows with real Eos, tested by the developer (recorded 2026-12-28): finding the console, connecting, reading a large show,
   pulling the network cable, reconnecting, and loading another show.
+- 1.0.0 (`bd3fecd`, 2026-12-29): all tests on Windows with Visual Studio 2022 (x64) and MinGW, on macOS, and on Ubuntu 24.04 on
+  ARM, including the new tests of the address limit (the default, higher and lower limits, the last of 50 addresses chosen, and
+  the time each one gets). A separate CMake project built against the kit and ran.
 
 ## Not tested yet
 - Whether Eos uses the same date and time, and "(untitled)" for a show that was never saved, in every language and version. Seen

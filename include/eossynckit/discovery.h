@@ -8,8 +8,9 @@
 
 namespace eossynckit {
 
-// The most addresses kept for one console. Real ones have a few; anything on the network can claim thousands.
-constexpr size_t kMaxAddresses = 8;
+// The most addresses kept for one console, unless findConsoles is told another number. There has to be a limit, because
+// anything on the network can claim thousands.
+constexpr size_t kMaxAddresses = 32;
 
 // What is known about FoundConsole::ip. An open port doesn't show which console is there: checkConsoles in console_check.h
 // asks. Even that can't tell two consoles with the same version and show apart.
@@ -29,7 +30,7 @@ enum class AddressCheck
 struct FoundConsole
 {
   std::string name, model, ip, version, show;
-  std::vector<std::string> ips;  // the usable addresses it gave, up to kMaxAddresses; `ip` is the one to use
+  std::vector<std::string> ips;  // the usable addresses it gave, up to the limit; `ip` is the one to use
   std::string from;              // where its answer came from first. Often another console in its session
   std::vector<std::string> senders = {};    // everywhere it came from
   std::vector<std::string> reachable = {};  // those of `ips` that accepted a connection
@@ -54,10 +55,10 @@ std::string slpAttribute(const std::string& attributes, const std::string& name)
 // change the direction of the text around them. slpAttribute gives the text as it came; consolesFrom cleans what it returns.
 std::string cleanText(const std::string& text);
 // Consoles among these attribute replies, each joined to the entry that carries its open show. `sources`: the address each
-// reply came from. `ip` is the first address given, or "" if none can be a console's. If there are more than kMaxAddresses,
-// those on the networks `own` are kept first, then others worth trying.
+// reply came from. `ip` is the first address given, or "" if none can be a console's. If there are more than
+// `maxAddresses` (at least 1), those on the networks `own` are kept first, then others worth trying.
 std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& attributeReplies, const std::vector<std::string>& sources = {},
-                                       const std::vector<Network>& own = {});
+                                       const std::vector<Network>& own = {}, size_t maxAddresses = kMaxAddresses);
 
 // What to tell the user when the network could not be searched, or gave no answer at all; "" when all is well.
 std::string searchNote(bool onNetwork, bool sent, bool answered);
@@ -76,6 +77,8 @@ std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const
 
 // Asks on every network this computer is on, for about `ms`, and then takes up to about 3 seconds to find out which
 // addresses accept a connection: see FoundConsole::check. `note`: see searchNote; there can be consoles as well.
-std::vector<FoundConsole> findConsoles(int ms, std::string& note);
+// `maxAddresses`: the most to keep and try for each console, at least 1. The time to try them stays the same, so with very
+// many each gets less of it.
+std::vector<FoundConsole> findConsoles(int ms, std::string& note, size_t maxAddresses = kMaxAddresses);
 
 }  // namespace eossynckit

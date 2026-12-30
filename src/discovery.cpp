@@ -194,8 +194,10 @@ std::string cleanText(const std::string& text)
   return out;
 }
 
-std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, const std::vector<std::string>& sources, const std::vector<Network>& own)
+std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, const std::vector<std::string>& sources, const std::vector<Network>& own,
+                                       size_t maxAddresses)
 {
+  maxAddresses = std::max<size_t>(maxAddresses, 1);
   std::vector<FoundConsole> out;
   struct Show { std::string name, show; std::vector<std::string> ips, senders; };
   std::vector<Show> shows;
@@ -226,7 +228,7 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
     for (; at != std::string::npos; at = dmp.find("esta.sdt/", at + 9))
       if (const std::string x = dmp.substr(at + 9, dmp.find_first_of(":;,", at + 9) - at - 9); isUsable(x, local) && seen.insert(x).second)
         ips.push_back(x);
-    if (ips.size() > kMaxAddresses)
+    if (ips.size() > maxAddresses)
     {
       const auto rank = [&](const std::string& ip) {
         const auto x = parseAddress(ip);
@@ -237,7 +239,7 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
         ranked.push_back({rank(ip), ip});
       std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
       ips.clear();
-      for (size_t i = 0; i < kMaxAddresses; i++)
+      for (size_t i = 0; i < maxAddresses; i++)
         ips.push_back(ranked[i].second);
     }
     if (!gave || (ips.empty() && senders.empty()))
@@ -407,7 +409,7 @@ static Sock beginConnect(const sockaddr_in& to)
 }
 
 constexpr size_t kAtOnce = 8;         // connections being tried
-constexpr size_t kSearchAtOnce = 32;  // the same, by a search. A Mac app may have only 256 files open
+constexpr size_t kSearchAtOnce = 32;  // the same, for a search or one console. A Mac app may have only 256 files open
 
 // Waits until some of these have connected or failed, and says which in `revents`. False if it can't wait.
 static bool waitToConnect(std::vector<pollfd>& p, int ms)
@@ -523,13 +525,13 @@ std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const
   const std::string otherwise = ips.empty() ? c.ip : ips.front();
   if (ips.size() < 2)
     return otherwise;  // nothing to choose from
-  const std::string ip = firstReachable(ips, port, ms, cancel);
-  return ip.empty() ? otherwise : ip;
+  const auto found = connectTo(ips, port, ms, kSearchAtOnce, ms, true, cancel);
+  return found.empty() ? otherwise : found.front();
 }
 
 bool isUncertain(const FoundConsole& c) { return c.check != AddressCheck::Answers && c.check != AddressCheck::Matches; }
 
-std::vector<FoundConsole> findConsoles(int ms, std::string& note)
+std::vector<FoundConsole> findConsoles(int ms, std::string& note, size_t maxAddresses)
 {
   using Clock = std::chrono::steady_clock;
 #ifdef _WIN32
@@ -622,7 +624,7 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
   for (Sock s : socks)
     closeSock(s);
   const std::vector<Network> networks = ownNetworks();
-  auto out = consolesFrom(replies, sources, networks);
+  auto out = consolesFrom(replies, sources, networks, maxAddresses);
   int left = 2000;  // for the addresses that consoles gave, and then half of it for senders
   chooseAddresses(out, networks, [&](const std::vector<std::string>& ips) {
     const int now = left;
