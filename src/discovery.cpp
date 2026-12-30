@@ -1,9 +1,12 @@
 #include "eossynckit/discovery.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <future>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <set>
 #include <tuple>
 
@@ -58,6 +61,26 @@ bool header(In& in, int function, unsigned short xid)
   const bool mine = in.n(2) == xid;
   in.text(in.n(2));
   return v2 && mine && in.ok && in.n(2) == 0;  // error code
+}
+
+// An address written the usual way: not "010.0.0.1", which some systems read as 8.0.0.1.
+std::optional<uint32_t> parseAddress(const std::string& ip)
+{
+  in_addr a{};
+  char text[INET_ADDRSTRLEN] = "";
+  if (inet_pton(AF_INET, ip.c_str(), &a) != 1 || !inet_ntop(AF_INET, &a, text, sizeof text) || ip != text)
+    return std::nullopt;
+  return ntohl(a.s_addr);
+}
+
+// Whether a console can have this address.
+bool isUsable(const std::string& ip, bool loopback)
+{
+  const auto a = parseAddress(ip);
+  if (!a)
+    return false;
+  const uint32_t first = *a >> 24;
+  return first != 0 && first < 224 && (first != 127 || loopback);  // from 224: multicast, reserved and broadcast
 }
 
 }  // namespace
@@ -140,9 +163,17 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
     const std::string& a = replies[r];
     const std::string kind = slpAttribute(a, "acn-fctn"), dmp = slpAttribute(a, "csl-esta.dmp");
     std::string name = slpAttribute(a, "acn-uacn"), ip;
+    const std::string from = r < sources.size() ? sources[r] : "";
+    const bool local = from.rfind("127.", 0) == 0;  // only this computer can mean itself by a loopback address
     std::vector<std::string> ips;  // a console on two networks gives both, in no useful order
-    for (size_t p = dmp.find("esta.sdt/"); p != std::string::npos; p = dmp.find("esta.sdt/", p + 9))
-      ips.push_back(dmp.substr(p + 9, dmp.find_first_of(":;,", p + 9) - p - 9));
+    size_t at = dmp.find("esta.sdt/");
+    const bool gave = at != std::string::npos;
+    for (; at != std::string::npos && ips.size() < kMaxAddresses; at = dmp.find("esta.sdt/", at + 9))
+      if (const std::string x = dmp.substr(at + 9, dmp.find_first_of(":;,", at + 9) - at - 9);
+          isUsable(x, local) && std::find(ips.begin(), ips.end(), x) == ips.end())
+        ips.push_back(x);
+    if (gave && ips.empty() && isUsable(from, local))
+      ips.push_back(from);  // such as a console on this computer that gives only loopback, but answered from the network
     if (!ips.empty())
       ip = ips.front();
     auto ends = [&](const std::string& e) { return kind.size() > e.size() && kind.compare(kind.size() - e.size(), e.size(), e) == 0; };
@@ -150,7 +181,7 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
       continue;
     if (ends(" Console"))
     {
-      FoundConsole c{name, kind.substr(6, kind.size() - 14), ip, slpAttribute(a, "version"), "", ips, r < sources.size() ? sources[r] : ""};
+      FoundConsole c{name, kind.substr(6, kind.size() - 14), ip, slpAttribute(a, "version"), "", ips, from};
       if (std::none_of(out.begin(), out.end(), [&](const auto& o) { return o.name == c.name && o.ip == c.ip && o.model == c.model; }))
         out.push_back(c);
     }
@@ -172,15 +203,16 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
 }
 
 #ifdef _WIN32
+struct OwnAddress { in_addr address; int prefix; };
 using Sock = SOCKET;
 using ssize_t = int;
 constexpr Sock kNoSock = INVALID_SOCKET;
 static void closeSock(Sock s) { closesocket(s); }
 static int waitFor(std::vector<pollfd>& p, int ms) { return WSAPoll(p.data(), ULONG(p.size()), ms); }
 // The addresses of this computer's network adapters that are up, without loopback.
-static std::vector<in_addr> networkAddresses()
+static std::vector<OwnAddress> networkAddresses()
 {
-  std::vector<in_addr> out;
+  std::vector<OwnAddress> out;
   ULONG size = 32 * 1024;
   std::vector<unsigned char> buf;
   ULONG rc = ERROR_BUFFER_OVERFLOW;
@@ -196,23 +228,30 @@ static std::vector<in_addr> networkAddresses()
     if (a->OperStatus == IfOperStatusUp && a->IfType != IF_TYPE_SOFTWARE_LOOPBACK && !(a->Flags & IP_ADAPTER_NO_MULTICAST))
       for (auto* u = a->FirstUnicastAddress; u; u = u->Next)
         if (u->Address.lpSockaddr->sa_family == AF_INET)
-          out.push_back(reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr);
+          out.push_back({reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr, u->OnLinkPrefixLength});
   return out;
 }
 #else
+struct OwnAddress { in_addr address; int prefix; };
 using Sock = int;
 constexpr Sock kNoSock = -1;
 static void closeSock(Sock s) { close(s); }
 static int waitFor(std::vector<pollfd>& p, int ms) { return poll(p.data(), nfds_t(p.size()), ms); }
-static std::vector<in_addr> networkAddresses()
+static std::vector<OwnAddress> networkAddresses()
 {
-  std::vector<in_addr> out;
+  std::vector<OwnAddress> out;
   ifaddrs* all = nullptr;
   getifaddrs(&all);
   for (ifaddrs* i = all; i; i = i->ifa_next)
     if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && (i->ifa_flags & IFF_MULTICAST) &&
         !(i->ifa_flags & IFF_LOOPBACK))  // a multicast on loopback stalls the Mac's own SLP service; it is asked directly below
-      out.push_back(reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr);
+    {
+      int prefix = i->ifa_netmask ? 0 : 32;
+      if (i->ifa_netmask)
+        for (uint32_t mask = ntohl(reinterpret_cast<sockaddr_in*>(i->ifa_netmask)->sin_addr.s_addr); mask & 0x80000000; mask <<= 1)
+          prefix++;
+      out.push_back({reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr, prefix});
+    }
   freeifaddrs(all);
   return out;
 }
@@ -235,6 +274,41 @@ std::string searchNote(bool onNetwork, bool sent, bool answered)
     return "No other computer on the network answered. If a console is missing, type its address, or " + allow + ".";
   return "";
 }
+
+bool isWorthTrying(const std::string& ip, const std::vector<Network>& own)
+{
+  const auto a = parseAddress(ip);
+  if (!a || !isUsable(ip, true))
+    return false;
+  const auto in = [&](const std::string& network, int prefix) {
+    const auto n = parseAddress(network);
+    return n && prefix > 0 && prefix <= 32 && (*a ^ *n) >> (32 - prefix) == 0;  // 0 would be the whole internet
+  };
+  // All that IANA lists as not globally reachable, apart from those that isUsable leaves out:
+  // https://www.iana.org/assignments/iana-ipv4-special-registry
+  static const Network kNotPublic[] = {
+    {"10.0.0.0", 8}, {"172.16.0.0", 12}, {"192.168.0.0", 16},  // private
+    {"100.64.0.0", 10}, {"127.0.0.0", 8}, {"169.254.0.0", 16},  // shared, loopback, link-local
+    {"192.0.2.0", 24}, {"198.51.100.0", 24}, {"203.0.113.0", 24},  // documentation
+    {"192.0.0.0", 24}, {"192.88.99.2", 32}, {"198.18.0.0", 15}};  // protocols, 6a44, benchmarks
+  const bool isPublic = in("192.0.0.9", 32) || in("192.0.0.10", 32) ||  // the exceptions in 192.0.0.0/24
+                        std::none_of(std::begin(kNotPublic), std::end(kNotPublic), [&](const Network& n) { return in(n.address, n.prefix); });
+  return !isPublic || std::any_of(own.begin(), own.end(), [&](const Network& n) { return in(n.address, n.prefix); });
+}
+
+static std::vector<Network> ownNetworks()
+{
+  std::vector<Network> out;
+  for (const OwnAddress& o : networkAddresses())
+  {
+    char text[INET_ADDRSTRLEN] = "";
+    if (inet_ntop(AF_INET, &o.address, text, sizeof text))
+      out.push_back({text, o.prefix});
+  }
+  return out;
+}
+
+bool isWorthTrying(const std::string& ip) { return isWorthTrying(ip, ownNetworks()); }
 
 std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms)
 {
@@ -310,13 +384,19 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
 
 std::string addressFor(const FoundConsole& c, unsigned short port, int ms)
 {
-  const bool moved = !c.from.empty() && std::find(c.ips.begin(), c.ips.end(), c.from) == c.ips.end();
-  if (c.ips.size() < 2 && !moved)
-    return c.ip;  // nothing to choose from
-  std::string ip = firstReachable(c.ips, port, ms);
+  const std::vector<Network> own = ownNetworks();
+  std::vector<std::string> ips;
+  std::copy_if(c.ips.begin(), c.ips.end(), std::back_inserter(ips), [&](const auto& ip) { return isWorthTrying(ip, own); });
+  const bool moved = std::find(c.ips.begin(), c.ips.end(), c.from) == c.ips.end() && isWorthTrying(c.from, own);
+  std::string otherwise = c.ip;
+  if (!isWorthTrying(c.ip, own) && (moved || !ips.empty()))
+    otherwise = ips.empty() ? c.from : ips.front();
+  if (ips.size() < 2 && !moved)
+    return otherwise;  // nothing to choose from
+  std::string ip = firstReachable(ips, port, ms);
   if (ip.empty() && moved)
     ip = firstReachable({c.from}, port, ms);
-  return ip.empty() ? c.ip : ip;
+  return ip.empty() ? otherwise : ip;
 }
 
 std::vector<FoundConsole> findConsoles(int ms, std::string& note)
@@ -327,9 +407,10 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
   const bool started = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
 #endif
   std::vector<Sock> socks;
-  const std::vector<in_addr> own = networkAddresses();
-  for (const in_addr& addr : own)
+  const std::vector<OwnAddress> own = networkAddresses();
+  for (const OwnAddress& o : own)
   {
+    const in_addr& addr = o.address;
     const Sock s = socket(AF_INET, SOCK_DGRAM, 0);
     const int ttl = 8, loop = 1;
     if (s == kNoSock)
@@ -390,7 +471,7 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
       if (n <= 0)
         continue;
       const std::string msg(buf, size_t(n));
-      answered = answered || (f.fd != socks.back() && std::none_of(own.begin(), own.end(), [&](const in_addr& a) { return a.s_addr == from.sin_addr.s_addr; }));
+      answered = answered || (f.fd != socks.back() && std::none_of(own.begin(), own.end(), [&](const OwnAddress& o) { return o.address.s_addr == from.sin_addr.s_addr; }));
       for (const auto& url : slpServices(msg, kFind))
         if (auto a = asked.find(url); asked.size() < 500 && (a == asked.end() || !a->second.second))
         {

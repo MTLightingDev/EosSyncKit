@@ -21,6 +21,79 @@ using namespace eossynckit;
 
 static void u16(std::string& s, size_t v) { s += char(v >> 8), s += char(v & 255); }
 
+// Anything on the network can answer, with any text.
+static void forgedAddresses()
+{
+  using Ips = std::vector<std::string>;
+  const auto from = [](const Ips& ips, const std::string& source) {
+    std::string dmp;
+    for (const auto& ip : ips)
+      dmp += (dmp.empty() ? "esta.sdt/" : ",esta.sdt/") + ip + ":5568;esta.dmp/cd:A";
+    const auto found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=" + dmp + ")"}, {source});
+    CHECK(found.size() <= 1 && (found.empty() || (!found[0].ips.empty() && found[0].ip == found[0].ips.front() && found[0].from == source)));
+    return found.empty() ? Ips() : found[0].ips;
+  };
+  const Ips bad = {"", "junk", "10.0.0", "10.0.0.256", "010.0.0.1", "0x0a.0.0.1", "167772161", " 10.0.0.1", "10.0.0.1 ", "10.0.0.1\\00", "::1", "localhost",
+                   "0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.253", "240.0.0.1", "255.255.255.255", "127.0.0.1", "127.9.9.9"};
+  for (const auto& ip : bad)
+  {
+    CHECK(from({ip}, "").empty());
+    CHECK(from({ip, "10.0.0.5"}, "10.0.0.7") == Ips{"10.0.0.5"});
+    CHECK(from({ip}, "10.0.0.7") == Ips{"10.0.0.7"});  // where the answer came from
+  }
+  CHECK(from({"junk"}, "junk").empty() && from({"junk"}, "224.0.0.1").empty() && from({}, "10.0.0.7").empty());
+  CHECK(from({"1.0.0.1", "126.1.1.1", "128.0.0.1", "169.254.1.1", "223.255.255.254"}, "") ==
+        Ips({"1.0.0.1", "126.1.1.1", "128.0.0.1", "169.254.1.1", "223.255.255.254"}));
+  // Loopback, only from this computer
+  CHECK(from({"127.0.0.1", "10.0.0.5"}, "127.0.0.1") == Ips({"127.0.0.1", "10.0.0.5"}));
+  CHECK(from({"127.0.0.1", "10.0.0.5"}, "10.0.0.7") == Ips{"10.0.0.5"});
+  // About as many as fit in one answer: the first usable ones, each once
+  Ips many = bad, want;
+  many.insert(many.end(), 100, "8.8.8.8");
+  want.push_back("8.8.8.8");
+  for (int i = 0; i < 4000; i++)
+    many.push_back("10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250 + 1));
+  for (size_t i = 1; i < kMaxAddresses; i++)
+    want.push_back("10.1.0." + std::to_string(i));
+  CHECK(from(many, "10.0.0.7") == want);
+}
+
+static void worthTrying()
+{
+  for (const char* ip : {"10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.1.1", "100.64.0.1", "100.127.255.254", "169.254.1.1", "127.0.0.1",
+                         "192.0.0.1", "192.0.0.8", "192.0.0.11", "192.0.0.255", "192.0.2.1", "192.88.99.2", "198.18.0.1", "198.19.255.254", "198.51.100.1", "203.0.113.1"})
+    CHECK(isWorthTrying(ip, {}) && isWorthTrying(ip));
+  for (const char* ip : {"9.255.255.255", "11.0.0.1", "172.15.255.255", "172.32.0.1", "192.167.1.1", "192.169.1.1", "100.63.255.255", "100.128.0.1", "169.253.1.1",
+                         "169.255.1.1", "126.0.0.1", "128.0.0.1", "192.0.0.9", "192.0.0.10", "192.0.1.1", "192.0.3.1", "192.88.99.1", "192.88.99.3",
+                         "198.17.255.255", "198.20.0.1", "198.51.99.1", "198.51.101.1", "203.0.112.1", "203.0.114.1", "192.31.196.1", "192.52.193.1", "192.175.48.1", "8.8.8.8", "0.0.0.0", "224.0.0.1", "240.0.0.1", "255.255.255.255", "", "junk", "010.0.0.1"})
+    CHECK(!isWorthTrying(ip, {}));
+  // A public address on a network this computer is on
+  const auto isNear = [](const std::string& ip, const std::string& own, int prefix) {
+    std::vector<Network> networks(2);
+    networks[0].address = "10.0.0.1";
+    networks[1].address = own, networks[1].prefix = prefix;
+    return isWorthTrying(ip, networks);
+  };
+  CHECK(isNear("8.8.8.200", "8.8.8.5", 24) && !isNear("8.8.9.200", "8.8.8.5", 24));
+  CHECK(isNear("8.8.8.130", "8.8.8.129", 25) && !isNear("8.8.8.127", "8.8.8.129", 25));
+  CHECK(isNear("8.8.8.5", "8.8.8.5", 32) && !isNear("8.8.8.4", "8.8.8.5", 32));
+  for (const int prefix : {0, -1, 33})
+    CHECK(!isNear("8.8.8.8", "8.8.4.4", prefix));  // 0 would be the whole internet
+  CHECK(!isNear("8.8.8.8", "junk", 24) && !isNear("224.0.0.1", "224.0.0.1", 24));
+
+  // Which address is used when none answers. Nothing listens on port 1
+  const auto use = [](const std::vector<std::string>& ips, const std::string& from) {
+    return addressFor({"Desk", "EOS", ips.front(), "", "", ips, from}, 1, 50);
+  };
+  CHECK(use({"8.8.8.8", "127.0.0.2"}, "127.0.0.2") == "127.0.0.2");  // a public one isn't preferred
+  CHECK(use({"8.8.8.8", "127.0.0.2", "127.0.0.3"}, "") == "127.0.0.2");
+  CHECK(use({"8.8.8.8"}, "127.0.0.2") == "127.0.0.2");
+  CHECK(use({"8.8.8.8", "1.1.1.1"}, "9.9.9.9") == "8.8.8.8");  // none is worth trying: the first it gave
+  CHECK(use({"127.0.0.2", "8.8.8.8"}, "8.8.8.8") == "127.0.0.2");
+  FoundConsole c{"Desk", "EOS", "127.0.0.3", "", "", {"127.0.0.2", "127.0.0.3"}, ""};
+  CHECK(addressFor(c, 1, 50) == "127.0.0.3");  // one that was chosen before stays
+}
+
 static void parsing()
 {
   const std::string q = slpRequest(1, 0x4553, "service:acn.esta", true);
@@ -175,7 +248,7 @@ static void searching()
     int seen = 0;
     for (const auto& c : findConsoles(1000, note))
       if (c.name == "Test desk")
-        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == "127.0.0.1";
+        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == c.from;  // it gives only loopback
     std::printf("search %s: %s\n", where, seen ? "found" : "NOT found");
     CHECK(seen == 1 || (networkOnly && !must));  // some networks don't pass a computer's own questions back to it
   }
@@ -185,6 +258,8 @@ static void searching()
 int main()
 {
   parsing();
+  forgedAddresses();
+  worthTrying();
 #ifndef _WIN32
   searching();
 #endif
