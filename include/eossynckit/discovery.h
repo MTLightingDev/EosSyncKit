@@ -1,6 +1,7 @@
 // Finds Eos consoles with SLP (UDP 427), which is how Eos advertises itself. A console with several addresses is also
 // tried on each one, to find one that works from here; nothing is sent to it.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -38,11 +39,13 @@ struct Network
 // and an app shouldn't connect to the internet because of it.
 bool isWorthTrying(const std::string& ip, const std::vector<Network>& own);
 bool isWorthTrying(const std::string& ip);  // with the networks this computer is on now
-// The first of these addresses to accept a TCP connection, or "" after `ms`.
-std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms);
+// The first of these addresses to accept a TCP connection, or "" after `ms`, or soon after `cancel` becomes true. It tries
+// 8 at a time, so a longer list leaves less time for each address.
+std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms, const std::atomic<bool>* cancel = nullptr);
 // The address to use for a console: one it gave, else where its answer came from. Nomad keeps giving its old address after
 // its computer changes networks. If none works, the first it gave. Only addresses worth trying are tried or preferred.
-std::string addressFor(const FoundConsole& c, unsigned short port, int ms);
+// `cancel` ends the search early, as if none worked.
+std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const std::atomic<bool>* cancel = nullptr);
 
 // Asks on every network this computer is on, for about `ms`. `note`: see searchNote; there can be consoles as well.
 std::vector<FoundConsole> findConsoles(int ms, std::string& note);

@@ -3,18 +3,23 @@
 
 #include <eossynckit/discovery.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-
-#include <atomic>
-#include <thread>
 #endif
 
 using namespace eossynckit;
@@ -94,6 +99,90 @@ static void worthTrying()
   CHECK(addressFor(c, 1, 50) == "127.0.0.3");  // one that was chosen before stays
 }
 
+// Real connections, on this computer. 192.0.2.x is never in use.
+static void reaching()
+{
+#ifdef _WIN32
+  WSADATA wsa;
+  CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+  const auto closeIt = [](SOCKET s) { closesocket(s); };
+#else
+  const auto closeIt = [](int s) { close(s); };
+#endif
+  const auto l = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t size = sizeof a;
+  CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 8) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
+  const unsigned short port = ntohs(a.sin_port);
+  using Clock = std::chrono::steady_clock;
+  const auto since = [](Clock::time_point t) { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count(); };
+
+  // A console with two addresses, only the second of which works from here
+  CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, port, 1000) == "127.0.0.1");
+  // Nomad after a network change: it gives only its old address, but answers from the new one.
+  auto moved = consolesFrom({"(acn-fctn=ETC - ETCnomad Console),(acn-uacn=Mac),(csl-esta.dmp=esta.sdt/192.0.2.1:1)"}, {"127.0.0.1"});
+  CHECK(moved.size() == 1 && moved[0].ip == "192.0.2.1" && moved[0].from == "127.0.0.1");
+  CHECK(addressFor(moved.at(0), port, 300) == "127.0.0.1");
+  moved[0].from = "192.0.2.2";
+  CHECK(addressFor(moved[0], port, 100) == "192.0.2.1");  // neither works: the one it gave
+  moved[0].from = moved[0].ip;
+  CHECK(addressFor(moved[0], port, 100) == "192.0.2.1");
+
+  // More addresses than select can take on Windows (64). The last one still gets its turn, and the time is for all of them
+  std::vector<std::string> many;
+  for (int i = 1; i <= 70; i++)
+    many.push_back("192.0.2." + std::to_string(i));
+  auto began = Clock::now();
+  CHECK(firstReachable(many, port, 300).empty() && since(began) < 1500);
+  many.push_back("127.0.0.1");
+  CHECK(firstReachable(many, port, 1500) == "127.0.0.1");
+
+  // Cancelled before and during
+  std::atomic<bool> cancel{true};
+  CHECK(firstReachable({"127.0.0.1"}, port, 1000, &cancel).empty());
+  moved[0].from = "127.0.0.1";
+  CHECK(addressFor(moved[0], port, 1000, &cancel) == "192.0.2.1");
+  cancel = false;
+  CHECK(firstReachable({"127.0.0.1"}, port, 1000, &cancel) == "127.0.0.1" && addressFor(moved[0], port, 300, &cancel) == "127.0.0.1");
+  began = Clock::now();
+  std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(100)), cancel = true; });
+  CHECK(firstReachable({"192.0.2.1", "192.0.2.2"}, port, 10000, &cancel).empty() && since(began) < 2000);
+  later.join();
+
+#ifndef _WIN32
+  rlimit limit{};
+  CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0);
+  const rlimit before = limit;
+  // Only a few descriptors left: enough for one group
+  const int next = dup(l);
+  close(next);
+  limit.rlim_cur = static_cast<rlim_t>(next) + 10;
+  CHECK(next >= 0 && setrlimit(RLIMIT_NOFILE, &limit) == 0);
+  CHECK(firstReachable(many, port, 1500) == "127.0.0.1");
+  // Descriptors that select can't take
+  limit.rlim_cur = before.rlim_max == RLIM_INFINITY ? 1200 : std::min<rlim_t>(before.rlim_max, 1200);
+  CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+  std::vector<int> used;
+  for (int d = 0; d < FD_SETSIZE && (d = dup(l)) >= 0;)
+    used.push_back(d);
+  if (!used.empty() && used.back() >= FD_SETSIZE)
+    CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, port, 1000) == "127.0.0.1");
+  else
+    std::printf("high descriptors: left out, not allowed so many\n");
+  for (const int d : used)
+    close(d);
+  setrlimit(RLIMIT_NOFILE, &before);
+#endif
+
+  closeIt(l);
+  CHECK(firstReachable({"127.0.0.1", "junk"}, port, 300).empty());
+#ifdef _WIN32
+  WSACleanup();
+#endif
+}
+
 static void parsing()
 {
   const std::string q = slpRequest(1, 0x4553, "service:acn.esta", true);
@@ -119,28 +208,6 @@ static void parsing()
   CHECK(searchNote(true, true, true).empty());
   CHECK(searchNote(false, false, false).find("not connected") != std::string::npos);
   CHECK(searchNote(true, false, false).find("Could not search") == 0 && searchNote(true, true, false).find("No other computer") == 0);
-#ifndef _WIN32
-  // A console with two addresses, only the second of which works from here (192.0.2.1 is never in use).
-  {
-    const int l = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t size = sizeof a;
-    CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 8) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
-    CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, ntohs(a.sin_port), 1000) == "127.0.0.1");
-    // Nomad after a network change: it gives only its old address, but answers from the new one.
-    auto moved = consolesFrom({"(acn-fctn=ETC - ETCnomad Console),(acn-uacn=Mac),(csl-esta.dmp=esta.sdt/192.0.2.1:1)"}, {"127.0.0.1"});
-    CHECK(moved.size() == 1 && moved[0].ip == "192.0.2.1" && moved[0].from == "127.0.0.1");
-    CHECK(addressFor(moved.at(0), ntohs(a.sin_port), 300) == "127.0.0.1");
-    moved[0].from = "192.0.2.2";
-    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");  // neither works: the one it gave
-    moved[0].from = moved[0].ip;
-    CHECK(addressFor(moved[0], ntohs(a.sin_port), 100) == "192.0.2.1");
-    close(l);
-    CHECK(firstReachable({"127.0.0.1", "junk"}, ntohs(a.sin_port), 300).empty());
-  }
-#endif
 
   // A made-up console and its show
   const std::string dmp = "(csl-esta.dmp=esta.sdt/192.0.2.10:5568;esta.dmp)";
@@ -260,6 +327,7 @@ int main()
   parsing();
   forgedAddresses();
   worthTrying();
+  reaching();
 #ifndef _WIN32
   searching();
 #endif

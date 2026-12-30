@@ -7,7 +7,6 @@
 #include <iterator>
 #include <map>
 #include <optional>
-#include <set>
 #include <tuple>
 
 #ifdef _WIN32
@@ -310,79 +309,122 @@ static std::vector<Network> ownNetworks()
 
 bool isWorthTrying(const std::string& ip) { return isWorthTrying(ip, ownNetworks()); }
 
-std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms)
+// A socket that has begun to connect, or kNoSock.
+static Sock beginConnect(const sockaddr_in& to)
+{
+  const Sock s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s == kNoSock)
+    return s;
+  // If it can't be made nonblocking, connecting would hold up everything.
+#ifdef _WIN32
+  u_long on = 1;
+  const bool ready = ioctlsocket(s, FIONBIO, &on) == 0;
+#else
+  const int flags = fcntl(s, F_GETFL);
+  const bool ready = flags != -1 && fcntl(s, F_SETFL, flags | O_NONBLOCK) != -1;
+#endif
+  // The answer comes later. A failure at once must be noticed here: Linux forgets it, and the socket then looks connected.
+  if (ready && (connect(s, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0 ||
+#ifdef _WIN32
+                WSAGetLastError() == WSAEWOULDBLOCK))
+#else
+                errno == EINPROGRESS))
+#endif
+    return s;
+  closeSock(s);
+  return kNoSock;
+}
+
+constexpr size_t kAtOnce = 8;  // connections being tried
+
+// Waits until some of these have connected or failed, and says which in `revents`. False if it can't wait.
+static bool waitToConnect(std::vector<pollfd>& p, int ms)
+{
+#ifdef _WIN32
+  // select, not WSAPoll, which before Windows 10 2004 says nothing about a refused connection. It ignores sockets past FD_SETSIZE.
+  static_assert(kAtOnce <= FD_SETSIZE, "select can't wait for so many");
+  fd_set ready, bad;
+  FD_ZERO(&ready);
+  FD_ZERO(&bad);
+  for (const pollfd& f : p)
+  {
+    FD_SET(f.fd, &ready);
+    FD_SET(f.fd, &bad);
+  }
+  const timeval wait{ms / 1000, ms % 1000 * 1000};
+  if (select(0, nullptr, &ready, &bad, &wait) < 0)
+    return false;
+  for (pollfd& f : p)
+    f.revents = static_cast<SHORT>((FD_ISSET(f.fd, &ready) ? POLLOUT : 0) | (FD_ISSET(f.fd, &bad) ? POLLERR : 0));
+  return true;
+#else
+  // poll, not select, which can't take a descriptor of FD_SETSIZE or higher.
+  if (waitFor(p, ms) >= 0)
+    return true;
+  for (pollfd& f : p)
+    f.revents = 0;
+  return errno == EINTR;
+#endif
+}
+
+std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms, const std::atomic<bool>* cancel)
 {
   using Clock = std::chrono::steady_clock;
-  std::vector<std::pair<Sock, std::string>> open;
+  std::vector<std::pair<sockaddr_in, std::string>> all;
   for (const auto& ip : ips)
   {
     sockaddr_in to{};
     to.sin_family = AF_INET;
     to.sin_port = htons(port);
-    if (inet_pton(AF_INET, ip.c_str(), &to.sin_addr) != 1)
-      continue;
-    const Sock s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s == kNoSock)
-      continue;
-#ifdef _WIN32
-    u_long on = 1;
-    ioctlsocket(s, FIONBIO, &on);
-#else
-    fcntl(s, F_SETFL, O_NONBLOCK);
-#endif
-    // The answer comes later. A failure at once must be noticed here: Linux forgets it, and the socket then looks connected.
-    const bool trying = connect(s, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0 ||
-#ifdef _WIN32
-                        WSAGetLastError() == WSAEWOULDBLOCK;
-#else
-                        errno == EINPROGRESS;
-#endif
-    if (!trying)
-    {
-      closeSock(s);
-      continue;
-    }
-    open.push_back({s, ip});
+    if (inet_pton(AF_INET, ip.c_str(), &to.sin_addr) == 1)
+      all.push_back({to, ip});
   }
   std::string found;
-  std::set<Sock> failed;
-  for (const auto end = Clock::now() + std::chrono::milliseconds(ms); found.empty() && failed.size() < open.size() && Clock::now() < end;)
+  const auto end = Clock::now() + std::chrono::milliseconds(ms);
+  for (size_t first = 0; first < all.size() && found.empty(); first += kAtOnce)
   {
-    // select, not poll: before Windows 10 2004, WSAPoll says nothing about a refused connection.
-    fd_set ready, bad;
-    FD_ZERO(&ready);
-    FD_ZERO(&bad);
-    int top = 0;
-    for (const auto& [s, ip] : open)
-      if (!failed.count(s))
+    // What one group leaves of its time goes to the rest
+    const auto groups = static_cast<Clock::rep>((all.size() - first + kAtOnce - 1) / kAtOnce);
+    const auto groupEnd = Clock::now() + (end - Clock::now()) / groups;
+    auto going = [&] { return Clock::now() < groupEnd && !(cancel && *cancel); };
+    if (!going())
+      break;
+    std::vector<pollfd> open;
+    std::vector<std::string> names;  // of those in `open`
+    for (size_t i = first; i < std::min(all.size(), first + kAtOnce); i++)
+      if (const Sock s = beginConnect(all[i].first); s != kNoSock)
       {
-        FD_SET(s, &ready);
-        FD_SET(s, &bad);
-        top = std::max(top, int(s));
+        open.push_back({s, POLLOUT, 0});
+        names.push_back(all[i].second);
       }
-    timeval wait{0, 50000};
-    if (select(top + 1, nullptr, &ready, &bad, &wait) <= 0)
-      continue;
-    for (const auto& [s, ip] : open)
-      if (!failed.count(s) && (FD_ISSET(s, &ready) || FD_ISSET(s, &bad)))
+    while (found.empty() && !open.empty() && going())
+    {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(groupEnd - Clock::now()).count() + 1;
+      if (!waitToConnect(open, static_cast<int>(std::clamp<long long>(left, 1, 50))))
+        break;
+      for (size_t i = 0; i < open.size() && found.empty();)
       {
+        if (!open[i].revents)
+        {
+          i++;
+          continue;
+        }
         int problem = 0;
         socklen_t size = sizeof problem;
-        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&problem), &size);
-        if (!problem && FD_ISSET(s, &ready))
-        {
-          found = ip;
-          break;
-        }
-        failed.insert(s);
+        if (getsockopt(open[i].fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&problem), &size) == 0 && !problem && (open[i].revents & POLLOUT))
+          found = names[i];
+        closeSock(open[i].fd);
+        open.erase(open.begin() + static_cast<std::ptrdiff_t>(i));
+        names.erase(names.begin() + static_cast<std::ptrdiff_t>(i));
       }
+    }
+    for (const pollfd& f : open)
+      closeSock(f.fd);
   }
-  for (const auto& [s, ip] : open)
-    closeSock(s);
   return found;
 }
 
-std::string addressFor(const FoundConsole& c, unsigned short port, int ms)
+std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const std::atomic<bool>* cancel)
 {
   const std::vector<Network> own = ownNetworks();
   std::vector<std::string> ips;
@@ -393,9 +435,9 @@ std::string addressFor(const FoundConsole& c, unsigned short port, int ms)
     otherwise = ips.empty() ? c.from : ips.front();
   if (ips.size() < 2 && !moved)
     return otherwise;  // nothing to choose from
-  std::string ip = firstReachable(ips, port, ms);
+  std::string ip = firstReachable(ips, port, ms, cancel);
   if (ip.empty() && moved)
-    ip = firstReachable({c.from}, port, ms);
+    ip = firstReachable({c.from}, port, ms, cancel);
   return ip.empty() ? otherwise : ip;
 }
 
