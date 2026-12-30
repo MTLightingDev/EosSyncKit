@@ -73,6 +73,13 @@ static void forgedAddresses()
   const std::vector<Network> own = {{"192.168.5.1", 24}, {"10.9.9.9", 8}};
   const auto kept = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=" + dmp + "esta.sdt/192.168.5.7:1)"}, {"10.0.0.7"}, {own[0]});
   CHECK(kept.size() == 1 && kept[0].ips.size() == kMaxAddresses && kept[0].ip == "192.168.5.7" && kept[0].ips[1] == "10.1.0.1");
+  // The limit is 32 unless another is given
+  CHECK(kMaxAddresses == 32);
+  const auto keeps = [&](size_t limit) {
+    const auto f = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=" + dmp + ")"}, {"10.0.0.7"}, {}, limit);
+    return f.size() == 1 ? f[0].ips.size() : 0;
+  };
+  CHECK(keeps(3) == 3 && keeps(100) == 100 && keeps(0) == 1 && keeps(1000000) == 4001);  // all of them, once each
   const auto few = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/172.16.0.1:1,esta.sdt/192.168.5.7:1)"}, {}, own);
   CHECK(few.size() == 1 && few[0].ip == "172.16.0.1");
   // Everyone who sent the same answer is remembered, and one of them being this computer is enough for loopback
@@ -218,6 +225,12 @@ static void choosing()
   CHECK(r[1].ip == "10.0.0.3" && r[1].check == Check::Answers && calls == 1 && tried == Ips({"10.5.0.1", "10.0.0.3", "10.0.0.1", "10.0.0.2"}));
   r = choose({console("A", {"10.0.0.1"}, {})}, {});
   CHECK(r[0].ip == "10.0.0.1" && r[0].check == Check::NoAnswer && r[0].reachable.empty() && isUncertain(r[0]));
+  // However many are kept, the last one is tried too
+  Ips fifty;
+  for (int i = 1; i <= 50; i++)
+    fifty.push_back("10.0.1." + std::to_string(i));
+  r = choose({console("A", fifty, {})}, {"10.0.1.50"});
+  CHECK(r[0].ip == "10.0.1.50" && r[0].check == Check::Answers && tried == fifty);
   // Public ones aren't tried, listed or not
   r = choose({console("A", {"8.8.8.8", "10.0.0.1"}, {}), console("B", {"8.8.8.8"}, {"9.9.9.9"})}, {"8.8.8.8", "9.9.9.9"});
   CHECK(r[0].ip == "10.0.0.1" && r[0].check == Check::NoAnswer && r[1].ip == "8.8.8.8" && r[1].check == Check::NotTried && tried == Ips{"10.0.0.1"});
@@ -289,6 +302,16 @@ static void reaching()
   CHECK(addressFor(c, port, 100) == "192.0.2.1");
   c.ips.push_back("127.0.0.1");
   CHECK(addressFor(c, port, 300) == "127.0.0.1");
+
+  // As many as are kept by default get all of the time, not a share of it
+  c.ips.clear();
+  for (int i = 1; i < static_cast<int>(kMaxAddresses); i++)
+    c.ips.push_back("192.0.2." + std::to_string(i));
+  auto start = Clock::now();
+  CHECK(addressFor(c, port, 400) == "192.0.2.1" && since(start) >= 390 && since(start) < 1500);
+  c.ips.push_back("127.0.0.1");
+  start = Clock::now();
+  CHECK(addressFor(c, port, 4000) == "127.0.0.1" && since(start) < 900);  // in groups of 8 it would wait 3 seconds for the others
 
   // More addresses than select can take on Windows (64). The last one still gets its turn, and the time is for all of them
   std::vector<std::string> many;
@@ -467,7 +490,7 @@ private:
       char here[INET_ADDRSTRLEN] = "127.0.0.1";  // over the network, this computer's address there: loopback wouldn't be believed
       if (m_NetworkOnly)
         inet_ntop(AF_INET, &from.sin_addr, here, sizeof here);
-      const std::string dmp = ",(csl-esta.dmp=esta.sdt/" + std::string(here) + ":5568;esta.dmp)";
+      const std::string dmp = ",(csl-esta.dmp=esta.sdt/" + std::string(here) + ":5568;esta.dmp,esta.sdt/192.0.2.66:5568;esta.dmp)";
       const std::string about[] = {"(acn-fctn=ETC - Ion Console),(acn-uacn=Test desk),(version=3.3.11)" + dmp,
                                    "(acn-fctn=ETC - Ion Host),(acn-uacn=Test desk _1 : My show_)" + dmp};
       const auto answer = [&](Sock s, const std::string& body) {
@@ -528,11 +551,11 @@ static void searching()
     }
     std::string note;
     int seen = 0;
-    for (const auto& c : findConsoles(1000, note))
+    for (const auto& c : findConsoles(1000, note, 1))
     {
       CHECK(c.name != "Forged desk");
       if (c.name == "Test desk")
-        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == (networkOnly ? c.from : "127.0.0.1") && c.check != AddressCheck::NotTried;
+        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == (networkOnly ? c.from : "127.0.0.1") && c.check != AddressCheck::NotTried && c.ips.size() == 1;
     }
     std::printf("search %s: %s\n", where, seen ? "found" : "NOT found");
     if (!networkOnly)
