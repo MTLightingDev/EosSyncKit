@@ -1,12 +1,12 @@
 #include "eossynckit/discovery.h"
 
+#include "choose_addresses.h"
 #include "slp_questions.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <future>
 #include <iterator>
 #include <optional>
 #include <random>
@@ -537,11 +537,7 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
   for (Sock s : socks)
     closeSock(s);
   auto out = consolesFrom(replies, sources);
-  std::vector<std::future<std::string>> tried;
-  for (const auto& c : out)
-    tried.push_back(std::async(std::launch::async, [c] { return addressFor(c, 3037, 1000); }));
-  for (size_t i = 0; i < out.size(); i++)
-    out[i].ip = tried[i].get();
+  chooseAddresses(out, 3000, [](const FoundConsole& c, int each) { return addressFor(c, 3037, each); });
 #ifdef _WIN32
   if (started)
     WSACleanup();
