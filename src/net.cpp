@@ -1,3 +1,5 @@
+#include "windows_version.h"
+
 #include "net.h"
 
 #ifdef _WIN32

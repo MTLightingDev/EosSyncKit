@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Builds with MinGW 8.1, which comes with Qt 5.15 ([#27][27]).
+
 ## 1.0.0 (2026-12-29)
 
 The first release. It uses EosSyncLib at commit `d5170d7`, unchanged. [README.md](README.md) describes each part, and
@@ -61,3 +65,4 @@ The first release. It uses EosSyncLib at commit `d5170d7`, unchanged. [README.md
 [23]: https://github.com/MTLightingDev/EosSyncKit/pull/23
 [24]: https://github.com/MTLightingDev/EosSyncKit/pull/24
 [25]: https://github.com/MTLightingDev/EosSyncKit/pull/25
+[27]: https://github.com/MTLightingDev/EosSyncKit/issues/27
