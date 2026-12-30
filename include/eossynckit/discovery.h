@@ -47,7 +47,8 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
 // `cancel` ends the search early, as if none worked.
 std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const std::atomic<bool>* cancel = nullptr);
 
-// Asks on every network this computer is on, for about `ms`. `note`: see searchNote; there can be consoles as well.
+// Asks on every network this computer is on, for about `ms`, and then takes up to about 3 seconds to choose the addresses.
+// `note`: see searchNote; there can be consoles as well.
 std::vector<FoundConsole> findConsoles(int ms, std::string& note);
 
 }  // namespace eossynckit

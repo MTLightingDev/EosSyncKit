@@ -3,6 +3,7 @@
 #define _CRT_SECURE_NO_WARNINGS  // for getenv
 #endif
 #include "check.h"
+#include "choose_addresses.h"
 #include "slp_questions.h"
 
 #include <eossynckit/discovery.h>
@@ -131,6 +132,39 @@ static void answering()
   CHECK(!full.ask("10.0.0.1", "more") && !full.ask("10.0.0.2", "0") && full.ask("10.0.0.1", "7") == 7);
 }
 
+// However many consoles there are, few are tried at once, each is tried once, and the time is for all of them.
+static void choosing()
+{
+  using Clock = std::chrono::steady_clock;
+  for (const int count : {0, 1, 3, 8, 9, 500})
+  {
+    std::vector<FoundConsole> all(static_cast<size_t>(count));
+    for (int i = 0; i < count; i++)
+      all[static_cast<size_t>(i)].name = std::to_string(i);
+    std::atomic<int> now{0}, most{0}, calls{0}, wrongTime{0};
+    const auto began = Clock::now();
+    chooseAddresses(all, 1000, [&](const FoundConsole& c, int ms) {
+      const int n = ++now;
+      for (int m = most; n > m && !most.compare_exchange_weak(m, n);)
+        ;
+      calls++;
+      wrongTime += ms < 0 || ms > 500 || (count <= 8 && ms < 300);
+      std::this_thread::sleep_for(std::chrono::milliseconds(count > 100 ? 2 * ms : 20));  // the slowest it can be
+      now--;
+      return "for " + c.name;
+    });
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
+    CHECK(calls == count && most <= static_cast<int>(kProbes) && (count < 2 || most > 1) && wrongTime == 0 && took < 2500);
+    CHECK(std::all_of(all.begin(), all.end(), [](const FoundConsole& c) { return c.ip == "for " + c.name; }));
+  }
+  std::vector<FoundConsole> one(1);
+  int given = 0;
+  chooseAddresses(one, 60000, [&](const FoundConsole&, int ms) { return given = ms, ""; });
+  CHECK(given == 1000);
+  chooseAddresses(one, 0, [&](const FoundConsole&, int ms) { return given = ms, ""; });
+  CHECK(given == 0);
+}
+
 // Real connections, on this computer. 192.0.2.x is never in use.
 static void reaching()
 {
@@ -170,6 +204,13 @@ static void reaching()
   CHECK(firstReachable(many, port, 300).empty() && since(began) < 1500);
   many.push_back("127.0.0.1");
   CHECK(firstReachable(many, port, 1500) == "127.0.0.1");
+
+  // A real console after a hundred false ones is still found, in time
+  std::vector<FoundConsole> consoles(100, FoundConsole{"False", "EOS", "192.0.2.1", "", "", {"192.0.2.1", "192.0.2.2"}, "192.0.2.3"});
+  consoles.push_back({"Real", "EOS", "192.0.2.1", "", "", {"192.0.2.1", "127.0.0.1"}, "127.0.0.1"});
+  began = Clock::now();
+  chooseAddresses(consoles, 2000, [&](const FoundConsole& c, int ms) { return addressFor(c, port, ms); });
+  CHECK(consoles.back().ip == "127.0.0.1" && consoles.front().ip == "192.0.2.1" && since(began) < 4000);
 
   // Cancelled before and during
   std::atomic<bool> cancel{true};
@@ -408,6 +449,7 @@ int main()
   forgedAddresses();
   worthTrying();
   answering();
+  choosing();
   reaching();
   searching();
   return finish("discovery");
