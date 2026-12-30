@@ -104,6 +104,45 @@ static void worthTrying()
   CHECK(addressFor(c, 1, 50) == "127.0.0.3");  // one that was chosen before stays
 }
 
+// Names can hold any bytes.
+static void cleaning()
+{
+  const std::string bad = "\xEF\xBF\xBD";
+  const auto same = [](const std::string& s) { return cleanText(s) == s; };
+  CHECK(same("") && same("Desk 1 ~!") && same("Caf\xC3\xA9") && same("\xE6\x97\xA5\xE6\x9C\xAC") && same("\xD7\xA9\xD7\x9C") && same("\xC2\xA0") && same(bad));
+  CHECK(same("\xF0\x9F\x8E\xAD") && same("\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x8E\xA4"));  // emoji, and one made of two
+  CHECK(same("\xED\x9F\xBF") && same("\xEE\x80\x80") && same("\xF4\x8F\xBF\xBF") && same("\xE0\xA0\x80") && same("\xF0\x90\x80\x80"));  // the edges
+  for (int c = 0; c < 0x20; c++)
+    CHECK(cleanText("a" + std::string(1, static_cast<char>(c)) + "b") == "a b");
+  CHECK(cleanText("a\x7F" "b") == "a b");
+  for (int c = 0x80; c < 0xA0; c++)
+    CHECK(cleanText("a\xC2" + std::string(1, static_cast<char>(c)) + "b") == "a b");
+  CHECK(cleanText("a\xE2\x80\xA8" "b\xE2\x80\xA9" "c") == "a b c");
+  for (const char* c : {"\xD8\x9C", "\xE2\x80\x8E", "\xE2\x80\x8F", "\xE2\x80\xAA", "\xE2\x80\xAB", "\xE2\x80\xAC", "\xE2\x80\xAD", "\xE2\x80\xAE", "\xE2\x81\xA6",
+                        "\xE2\x81\xA7", "\xE2\x81\xA8", "\xE2\x81\xA9", "\xEF\xBB\xBF"})
+    CHECK(cleanText("a" + std::string(c) + "b") == "ab");
+  CHECK(same("\xE2\x80\xA7") && same("\xE2\x80\xAF") && same("\xE2\x81\xA5") && same("\xE2\x81\xAA"));  // their neighbours stay
+  // Not UTF-8: Latin-1, a lone or missing byte, needlessly long forms, surrogates, past U+10FFFF
+  CHECK(cleanText("Caf\xE9") == "Caf" + bad && cleanText("Caf\xE9 1") == "Caf" + bad + " 1" && cleanText("\x80" "a") == bad + "a");
+  CHECK(cleanText("a\xE2\x80") == "a" + bad && cleanText("\xE2\x80" "b") == bad + "b" && cleanText("\xF0\x9F\x8E" "b") == bad + "b");
+  CHECK(cleanText("\xC0\x80") == bad + bad && cleanText("\xE0\x80\x80") == bad + bad + bad && cleanText("\xED\xA0\x80") == bad + bad + bad);
+  CHECK(cleanText("\xF0\x80\x80\x80") == bad + bad + bad + bad && cleanText("\xF4\x90\x80\x80") == bad + bad + bad + bad && cleanText("\xF5\xFF") == bad + bad);
+
+  // In what the search returns
+  const auto console = [](const std::string& name, const std::string& model) {
+    return "(acn-fctn=ETC - " + model + " Console),(acn-uacn=" + name + "),(csl-esta.dmp=esta.sdt/10.0.0.9:1),(version=3.3\\0a.11)";
+  };
+  auto found = consolesFrom({console("De\\00sk\\e2\\80\\ae \\c3\\a9", "E\\0dOS"),
+                             "(acn-fctn=ETC - EOS Host),(acn-uacn=De\\00sk\\e2\\80\\ae \\c3\\a9 _1 : My\\0ashow\\ff_),(csl-esta.dmp=esta.sdt/10.0.0.9:1)"});
+  CHECK(found.size() == 1 && found[0].name == "De sk \xC3\xA9" && found[0].model == "E OS" && found[0].version == "3.3 .11" && found[0].show == "My show" + bad);
+  CHECK(consolesFrom({console("Desk", "EOS"), console("Desk\\e2\\80\\ae", "EOS"), console("Desk\\00x", "EOS")}).size() == 2);  // compared once clean
+  // A control character doesn't become part of the separators " _" and " : "
+  found = consolesFrom({console("Desk", "EOS"), "(acn-fctn=ETC - EOS Host),(acn-uacn=Desk\\0a_1 : No_),(csl-esta.dmp=esta.sdt/10.0.0.9:1)"});
+  CHECK(found.size() == 1 && found[0].show.empty());
+  found = consolesFrom({"(acn-fctn=ETC - Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/10.0.0.9:1)"});
+  CHECK(found.size() == 1 && found[0].model.empty());
+}
+
 // Replies count only from the address that was asked.
 static void answering()
 {
@@ -448,6 +487,7 @@ int main()
   parsing();
   forgedAddresses();
   worthTrying();
+  cleaning();
   answering();
   choosing();
   reaching();

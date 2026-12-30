@@ -23,6 +23,9 @@ std::string slpRequest(int function, unsigned short xid, const std::string& what
 std::vector<std::string> slpServices(const std::string& reply, unsigned short xid);
 std::string slpAttributes(const std::string& reply, unsigned short xid);
 std::string slpAttribute(const std::string& attributes, const std::string& name);
+// Text from the network, made safe to show, compare and pass on: valid UTF-8, on one line, without NUL or characters that
+// change the direction of the text around them. slpAttribute gives the text as it came; consolesFrom cleans what it returns.
+std::string cleanText(const std::string& text);
 // Consoles among these attribute replies, each joined to the entry that carries its open show. `sources`: the address each
 // reply came from. That is used if none of the addresses in it can be a console's.
 std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& attributeReplies, const std::vector<std::string>& sources = {});
