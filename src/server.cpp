@@ -1,3 +1,5 @@
+#include "windows_version.h"
+
 #include "eossynckit/server.h"
 
 #include "eossynckit/compat.h"

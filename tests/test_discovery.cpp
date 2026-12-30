@@ -2,6 +2,8 @@
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS  // for getenv
 #endif
+#include "windows_version.h"
+
 #include "check.h"
 #include "address_choice.h"
 #include "slp_questions.h"

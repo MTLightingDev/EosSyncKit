@@ -1,3 +1,5 @@
+#include "windows_version.h"
+
 #include "eossynckit/discovery.h"
 
 #include "address_choice.h"
@@ -371,7 +373,8 @@ bool isWorthTrying(const std::string& ip, const std::vector<Network>& own)
 static std::vector<Network> ownNetworks()
 {
   std::vector<Network> out;
-  for (const OwnAddress& o : networkAddresses())
+  std::vector<OwnAddress> addresses = networkAddresses();  // not const: older MinGW's inet_ntop doesn't take that
+  for (OwnAddress& o : addresses)
   {
     char text[INET_ADDRSTRLEN] = "";
     if (inet_ntop(AF_INET, &o.address, text, sizeof text))
@@ -425,7 +428,7 @@ static bool waitToConnect(std::vector<pollfd>& p, int ms)
     FD_SET(f.fd, &ready);
     FD_SET(f.fd, &bad);
   }
-  const timeval wait{ms / 1000, ms % 1000 * 1000};
+  timeval wait{ms / 1000, ms % 1000 * 1000};  // not const: older MinGW's select doesn't take that
   if (select(0, nullptr, &ready, &bad, &wait) < 0)
     return false;
   for (pollfd& f : p)
