@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-29)
 
 The first release. It uses EosSyncLib at commit `d5170d7`, unchanged. [README.md](README.md) describes each part, and
 [DESIGN.md](DESIGN.md) what has and hasn't been tested.

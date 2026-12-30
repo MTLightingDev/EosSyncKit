@@ -62,7 +62,7 @@ macOS and Windows, like EosSyncLib. Also Linux, as best effort for servers. Vers
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/EosSyncKit.git GIT_TAG <commit>)
+FetchContent_Declare(EosSyncKit GIT_REPOSITORY https://github.com/MTLightingDev/EosSyncKit.git GIT_TAG v1.0.0)
 FetchContent_MakeAvailable(EosSyncKit)
 target_link_libraries(my_app PRIVATE EosSyncKit::eossynckit)   # and EosSyncKit::commands to type commands
 ```
