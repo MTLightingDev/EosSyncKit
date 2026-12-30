@@ -1,12 +1,15 @@
 #include "eossynckit/discovery.h"
+
+#include "slp_questions.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <future>
 #include <iterator>
-#include <map>
 #include <optional>
+#include <random>
 #include <tuple>
 
 #ifdef _WIN32
@@ -478,7 +481,7 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
   };
   const unsigned short kFind = 0x4553;
   const std::string find = slpRequest(1, kFind, "service:acn.esta", true);
-  std::map<std::string, std::pair<unsigned short, bool>> asked;  // service -> request number, answered
+  SlpQuestions questions(static_cast<unsigned short>(std::random_device{}()));
   std::vector<std::string> replies, sources;
   const auto began = Clock::now();
   int round = 0;
@@ -514,25 +517,21 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
         continue;
       const std::string msg(buf, size_t(n));
       answered = answered || (f.fd != socks.back() && std::none_of(own.begin(), own.end(), [&](const OwnAddress& o) { return o.address.s_addr == from.sin_addr.s_addr; }));
+      char ip[INET_ADDRSTRLEN] = "";
+      if (!inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip))
+        continue;
       for (const auto& url : slpServices(msg, kFind))
-        if (auto a = asked.find(url); asked.size() < 500 && (a == asked.end() || !a->second.second))
+        if (const auto number = questions.ask(ip, url))
         {
-          const unsigned short xid = a == asked.end() ? static_cast<unsigned short>(0x5000 + asked.size()) : a->second.first;
-          asked[url] = {xid, false};
           sockaddr_in service = from;
           service.sin_port = htons(427);  // the answer can come from any port
-          send(f.fd, slpRequest(6, xid, url, false), service);
+          send(f.fd, slpRequest(6, *number, url, false), service);
         }
-      for (auto& [url, a] : asked)
-        if (!a.second)
-          if (std::string t = slpAttributes(msg, a.first); !t.empty())
-          {
-            a.second = true;
-            replies.push_back(t);
-            char ip[INET_ADDRSTRLEN] = "";
-            inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
-            sources.push_back(ip);
-          }
+      if (const std::string t = questions.answer(ip, msg); !t.empty())
+      {
+        replies.push_back(t);
+        sources.push_back(ip);
+      }
     }
   }
   for (Sock s : socks)

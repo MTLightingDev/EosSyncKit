@@ -1,5 +1,9 @@
 // Console search. It must build and pass without EosSyncLib, also on Linux.
+#ifdef _WIN32
+#define _CRT_SECURE_NO_WARNINGS  // for getenv
+#endif
 #include "check.h"
+#include "slp_questions.h"
 
 #include <eossynckit/discovery.h>
 
@@ -97,6 +101,34 @@ static void worthTrying()
   CHECK(use({"127.0.0.2", "8.8.8.8"}, "8.8.8.8") == "127.0.0.2");
   FoundConsole c{"Desk", "EOS", "127.0.0.3", "", "", {"127.0.0.2", "127.0.0.3"}, ""};
   CHECK(addressFor(c, 1, 50) == "127.0.0.3");  // one that was chosen before stays
+}
+
+// Replies count only from the address that was asked.
+static void answering()
+{
+  const auto reply = [](unsigned short number, const std::string& attributes) {
+    std::string r = std::string("\2\7\0\0\0\0\0\0\0\0", 10);
+    u16(r, number), u16(r, 2), r += "en", u16(r, 0), u16(r, attributes.size()), r += attributes;
+    return r;
+  };
+  SlpQuestions q(0xffff);
+  const auto a = q.ask("10.0.0.1", "x"), b = q.ask("10.0.0.1", "y"), c = q.ask("10.0.0.2", "x");
+  CHECK(a == 0xffff && b == 0 && c == 1);
+  CHECK(q.ask("10.0.0.1", "x") == a);  // no answer yet: the same question again
+  CHECK(q.answer("10.0.0.9", reply(*a, "(forged)")).empty() && q.answer("10.0.0.2", reply(*a, "(forged)")).empty());
+  CHECK(q.answer("10.0.0.1", reply(2, "(forged)")).empty() && q.answer("10.0.0.1", "junk").empty() && q.answer("", reply(*a, "(forged)")).empty());
+  CHECK(q.answer("10.0.0.1", reply(*a, "(real)")) == "(real)");
+  CHECK(q.answer("10.0.0.1", reply(*a, "(late)")).empty() && !q.ask("10.0.0.1", "x"));
+  // Another address announced the same service: it can neither replace nor hide the first, and the same answer isn't repeated
+  CHECK(q.answer("10.0.0.2", reply(*c, "(other)")) == "(other)");
+  const auto d = q.ask("10.0.0.3", "x"), e = q.ask("10.0.0.3", "y");
+  CHECK(d && e && q.answer("10.0.0.3", reply(*d, "(real)")).empty() && !q.ask("10.0.0.3", "x"));
+  CHECK(q.answer("10.0.0.3", reply(*e, "(real)")) == "(real)" && q.answer("10.0.0.1", reply(*b, "(y)")) == "(y)");
+  // No more than the limit, but a lost question can still be asked again
+  SlpQuestions full(0);
+  for (size_t i = 0; i < SlpQuestions::kMax; i++)
+    CHECK(full.ask("10.0.0.1", std::to_string(i)) == static_cast<unsigned short>(i));
+  CHECK(!full.ask("10.0.0.1", "more") && !full.ask("10.0.0.2", "0") && full.ask("10.0.0.1", "7") == 7);
 }
 
 // Real connections, on this computer. 192.0.2.x is never in use.
@@ -221,24 +253,45 @@ static void parsing()
     slpServices(cut.substr(0, i), 5);  // cut short: must not crash
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+using Sock = SOCKET;
+constexpr Sock kNoSock = INVALID_SOCKET;
+static void closeSock(Sock s) { closesocket(s); }
+#else
+using Sock = int;
+constexpr Sock kNoSock = -1;
+static void closeSock(Sock s) { close(s); }
+#endif
+
 // Answers SLP questions on this computer the way Eos does, as one console with a show. With `networkOnly` it leaves out
-// questions sent straight to this computer, so only the search on the network can find it.
+// questions sent straight to this computer, so only the search on the network can find it. Before it answers a question
+// from this computer, another address (127.0.0.2, which Macs don't have) sends a forged answer to it.
 class FakeSlp
 {
 public:
   explicit FakeSlp(bool networkOnly) : m_NetworkOnly(networkOnly)
   {
     m_S = socket(AF_INET, SOCK_DGRAM, 0);
+    m_Forger = socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
+    inet_pton(AF_INET, "127.0.0.2", &a.sin_addr);
+    canForge = m_Forger != kNoSock && bind(m_Forger, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+#ifdef _WIN32
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // or Windows Firewall asks the user about it
+#endif
     a.sin_port = htons(427);
-    ok = m_S >= 0 && bind(m_S, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0;
+    ok = m_S != kNoSock && bind(m_S, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0;
     ip_mreq group{};
     inet_pton(AF_INET, "239.255.255.253", &group.imr_multiaddr);
-    joined = ok && setsockopt(m_S, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof group) == 0;
+    joined = ok && setsockopt(m_S, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&group), sizeof group) == 0;
+#ifdef _WIN32
+    const DWORD wait = 50;
+#else
     const timeval wait{0, 50000};
-    setsockopt(m_S, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+#endif
+    setsockopt(m_S, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait), sizeof wait);
     if (ok)
       m_Thread = std::thread([this] { run(); });
   }
@@ -247,13 +300,15 @@ public:
     m_Stop = true;
     if (m_Thread.joinable())
       m_Thread.join();
-    if (m_S >= 0)
-      close(m_S);
+    for (const Sock s : {m_S, m_Forger})
+      if (s != kNoSock)
+        closeSock(s);
   }
-  bool ok = false, joined = false;
+  bool ok = false, joined = false, canForge = false;
+  std::atomic<int> forged{0};
 
 private:
-  int m_S = -1;
+  Sock m_S = kNoSock, m_Forger = kNoSock;
   bool m_NetworkOnly;
   std::atomic<bool> m_Stop{false};
   std::thread m_Thread;
@@ -272,6 +327,13 @@ private:
       if (n < 16 || (m_NetworkOnly && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)))
         continue;
       const std::string q(buf, static_cast<size_t>(n));
+      const auto answer = [&](Sock s, const std::string& body) {
+        std::string r{2, static_cast<char>(q[1] + 1)};
+        r += '\0', u16(r, 16 + body.size());  // the length has three bytes
+        r += std::string(5, '\0') + q.substr(10, 2);  // flags and extension, then the number of the question
+        u16(r, 2), r += "en" + body;
+        return sendto(s, r.data(), static_cast<int>(r.size()), 0, reinterpret_cast<const sockaddr*>(&from), size) > 0;
+      };
       std::string body;
       u16(body, 0);  // no error
       if (q[1] == 1)
@@ -283,15 +345,18 @@ private:
       else if (q[1] == 6)
       {
         const std::string& t = about[q.find("test/host") != std::string::npos];
+        if (canForge && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK))
+        {
+          const std::string lie = "(acn-fctn=ETC - Ion Console),(acn-uacn=Forged desk),(csl-esta.dmp=esta.sdt/10.0.0.66:5568)";
+          std::string bad = body;
+          u16(bad, lie.size()), bad += lie, bad += '\0';
+          forged += answer(m_Forger, bad);
+        }
         u16(body, t.size()), body += t, body += '\0';
       }
       else
         continue;
-      std::string r{2, static_cast<char>(q[1] + 1)};
-      r += '\0', u16(r, 16 + body.size());  // the length has three bytes
-      r += std::string(5, '\0') + q.substr(10, 2);  // flags and extension, then the number of the question
-      u16(r, 2), r += "en" + body;
-      sendto(m_S, r.data(), r.size(), 0, reinterpret_cast<const sockaddr*>(&from), size);
+      answer(m_S, body);
     }
   }
 };
@@ -301,7 +366,14 @@ private:
 static void searching()
 {
   const bool must = std::getenv("EOSSYNCKIT_TEST_SEARCH") != nullptr;
-  for (const bool networkOnly : {false, true})
+#ifdef _WIN32
+  WSADATA wsa;
+  CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+  const std::vector<bool> ways = {false};  // the stand-in can't be reached over the network: see FakeSlp
+#else
+  const std::vector<bool> ways = {false, true};
+#endif
+  for (const bool networkOnly : ways)
   {
     const char* where = networkOnly ? "on the network" : "on this computer";
     FakeSlp slp(networkOnly);
@@ -314,22 +386,29 @@ static void searching()
     std::string note;
     int seen = 0;
     for (const auto& c : findConsoles(1000, note))
+    {
+      CHECK(c.name != "Forged desk");
       if (c.name == "Test desk")
         seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == c.from;  // it gives only loopback
+    }
     std::printf("search %s: %s\n", where, seen ? "found" : "NOT found");
+    if (!networkOnly)
+      std::printf("forged answers sent: %d\n", slp.forged.load());
+    CHECK(networkOnly || !slp.canForge || slp.forged > 0);
     CHECK(seen == 1 || (networkOnly && !must));  // some networks don't pass a computer's own questions back to it
   }
-}
+#ifdef _WIN32
+  WSACleanup();
 #endif
+}
 
 int main()
 {
   parsing();
   forgedAddresses();
   worthTrying();
+  answering();
   reaching();
-#ifndef _WIN32
   searching();
-#endif
   return finish("discovery");
 }
