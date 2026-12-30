@@ -155,6 +155,37 @@ std::string slpAttribute(const std::string& all, const std::string& name)
   return out;
 }
 
+std::string cleanText(const std::string& text)
+{
+  std::string out;
+  for (size_t i = 0; i < text.size();)
+  {
+    const auto byte = [&](size_t at) { return at < text.size() ? static_cast<unsigned char>(text[at]) : 0u; };
+    const unsigned first = byte(i);
+    const size_t length = first < 0x80 ? 1 : first >= 0xC2 && first < 0xE0 ? 2 : first >= 0xE0 && first < 0xF0 ? 3 : first >= 0xF0 && first < 0xF5 ? 4 : 0;
+    // The second byte has a smaller range after some first ones: no needlessly long forms, surrogates, or past U+10FFFF
+    const unsigned low = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80, high = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
+    size_t good = 1;
+    while (good < length && byte(i + good) >= (good == 1 ? low : 0x80) && byte(i + good) <= (good == 1 ? high : 0xBF))
+      good++;
+    if (good != length)
+    {
+      out += "\xEF\xBF\xBD";  // U+FFFD, once for what could have been one character
+      i += good;
+      continue;
+    }
+    uint32_t c = length == 1 ? first : first & (0x7F >> length);
+    for (size_t k = 1; k < length; k++)
+      c = c << 6 | (byte(i + k) & 0x3F);
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0x2028 || c == 0x2029)
+      out += ' ';  // control characters, and line and paragraph separators
+    else if (c != 0xFEFF && c != 0x061C && c != 0x200E && c != 0x200F && !(c >= 0x202A && c <= 0x202E) && !(c >= 0x2066 && c <= 0x2069))
+      out.append(text, i, length);  // the rest are the byte order mark and all that control direction
+    i += length;
+  }
+  return out;
+}
+
 std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, const std::vector<std::string>& sources)
 {
   std::vector<FoundConsole> out;
@@ -183,7 +214,8 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
       continue;
     if (ends(" Console"))
     {
-      FoundConsole c{name, kind.substr(6, kind.size() - 14), ip, slpAttribute(a, "version"), "", ips, from};
+      const std::string model = kind.size() > 14 ? kind.substr(6, kind.size() - 14) : "";  // "ETC - Console" has none
+      FoundConsole c{cleanText(name), cleanText(model), ip, cleanText(slpAttribute(a, "version")), "", ips, from};
       if (std::none_of(out.begin(), out.end(), [&](const auto& o) { return o.name == c.name && o.ip == c.ip && o.model == c.model; }))
         out.push_back(c);
     }
@@ -193,7 +225,7 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
         std::string show = name.substr(q + 3);
         if (!show.empty() && show.back() == '_')
           show.pop_back();
-        shows.push_back({name.substr(0, p), show, ips});
+        shows.push_back({cleanText(name.substr(0, p)), cleanText(show), ips});
       }
   }
   for (auto& c : out)
