@@ -1,6 +1,6 @@
 // Finds a console, or uses the address given, and prints one cue list. It only reads.
 //   eossynckit-list-cues [address] [cue list]
-#include <eossynckit/discovery.h>
+#include <eossynckit/console_check.h>
 #include <eossynckit/reader.h>
 
 #include <cstdio>
@@ -15,14 +15,22 @@ int main(int argc, char** argv)
   else
   {
     std::string note;
-    const auto consoles = findConsoles(2000, note);
+    auto consoles = findConsoles(2000, note);
     if (!note.empty())
       std::printf("%s\n", note.c_str());
     if (consoles.empty())
       return std::printf("No console found.\n"), 1;
+    checkConsoles(consoles);  // an address can be old, and another console's by now
+    options.host.clear();
     for (const auto& c : consoles)
-      std::printf("Found %s (%s) at %s\n", c.name.c_str(), c.model.c_str(), c.ip.c_str());
-    options.host = consoles.front().ip;
+    {
+      std::printf("Found %s (%s) at %s%s\n", c.name.c_str(), c.model.c_str(), c.ip.c_str(), isUncertain(c) ? ", but that may be wrong" : "");
+      if (options.host.empty() && !isUncertain(c))
+        options.host = c.ip;
+    }
+    if (options.host.empty())
+      return std::printf("Not sure which console is where. Give the address of the one to use.\n"), 1;
+    std::printf("Using %s\n", options.host.c_str());
   }
   const int list = argc > 2 ? std::atoi(argv[2]) : 1;
 

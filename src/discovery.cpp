@@ -1,6 +1,6 @@
 #include "eossynckit/discovery.h"
 
-#include "choose_addresses.h"
+#include "address_choice.h"
 #include "slp_questions.h"
 
 #include <algorithm>
@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <tuple>
 
 #ifdef _WIN32
@@ -83,6 +85,12 @@ bool isUsable(const std::string& ip, bool loopback)
     return false;
   const uint32_t first = *a >> 24;
   return first != 0 && first < 224 && (first != 127 || loopback);  // from 224: multicast, reserved and broadcast
+}
+
+bool isIn(uint32_t a, const Network& network)
+{
+  const auto n = parseAddress(network.address);
+  return n && network.prefix > 0 && network.prefix <= 32 && (a ^ *n) >> (32 - network.prefix) == 0;  // 0 would be the whole internet
 }
 
 }  // namespace
@@ -186,38 +194,66 @@ std::string cleanText(const std::string& text)
   return out;
 }
 
-std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, const std::vector<std::string>& sources)
+std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, const std::vector<std::string>& sources, const std::vector<Network>& own)
 {
   std::vector<FoundConsole> out;
-  struct Show { std::string name, show; std::vector<std::string> ips; };
+  struct Show { std::string name, show; std::vector<std::string> ips, senders; };
   std::vector<Show> shows;
+  // The same answer often comes from several consoles in a session, or from one on two networks
+  std::vector<std::pair<std::string, std::vector<std::string>>> answers;  // attributes, senders
+  std::map<std::string, size_t> places;
   for (size_t r = 0; r < replies.size(); r++)
   {
-    const std::string& a = replies[r];
-    const std::string kind = slpAttribute(a, "acn-fctn"), dmp = slpAttribute(a, "csl-esta.dmp");
-    std::string name = slpAttribute(a, "acn-uacn"), ip;
-    const std::string from = r < sources.size() ? sources[r] : "";
-    const bool local = from.rfind("127.", 0) == 0;  // only this computer can mean itself by a loopback address
+    const auto [place, isNew] = places.try_emplace(replies[r], answers.size());
+    if (isNew)
+      answers.push_back({replies[r], {}});
+    auto& senders = answers[place->second].second;
+    if (r < sources.size() && isUsable(sources[r], true) && std::find(senders.begin(), senders.end(), sources[r]) == senders.end())
+      senders.push_back(sources[r]);
+  }
+  for (const auto& [a, senders] : answers)
+  {
+    const std::string kind = slpAttribute(a, "acn-fctn"), dmp = slpAttribute(a, "csl-esta.dmp"), name = slpAttribute(a, "acn-uacn");
+    auto ends = [&](const std::string& e) { return kind.size() > e.size() && kind.compare(kind.size() - e.size(), e.size(), e) == 0; };
+    if (kind.rfind("ETC - ", 0) != 0)
+      continue;
+    // Only this computer can mean itself by a loopback address
+    const bool local = std::any_of(senders.begin(), senders.end(), [](const auto& s) { return s.rfind("127.", 0) == 0; });
     std::vector<std::string> ips;  // a console on two networks gives both, in no useful order
+    std::set<std::string> seen;
     size_t at = dmp.find("esta.sdt/");
     const bool gave = at != std::string::npos;
-    for (; at != std::string::npos && ips.size() < kMaxAddresses; at = dmp.find("esta.sdt/", at + 9))
-      if (const std::string x = dmp.substr(at + 9, dmp.find_first_of(":;,", at + 9) - at - 9);
-          isUsable(x, local) && std::find(ips.begin(), ips.end(), x) == ips.end())
+    for (; at != std::string::npos; at = dmp.find("esta.sdt/", at + 9))
+      if (const std::string x = dmp.substr(at + 9, dmp.find_first_of(":;,", at + 9) - at - 9); isUsable(x, local) && seen.insert(x).second)
         ips.push_back(x);
-    if (gave && ips.empty() && isUsable(from, local))
-      ips.push_back(from);  // such as a console on this computer that gives only loopback, but answered from the network
-    if (!ips.empty())
-      ip = ips.front();
-    auto ends = [&](const std::string& e) { return kind.size() > e.size() && kind.compare(kind.size() - e.size(), e.size(), e) == 0; };
-    if (kind.rfind("ETC - ", 0) != 0 || ip.empty())
+    if (ips.size() > kMaxAddresses)
+    {
+      const auto rank = [&](const std::string& ip) {
+        const auto x = parseAddress(ip);
+        return std::any_of(own.begin(), own.end(), [&](const Network& n) { return isIn(*x, n); }) ? 0 : isWorthTrying(ip, own) ? 1 : 2;
+      };
+      std::vector<std::pair<int, std::string>> ranked;
+      for (const auto& ip : ips)
+        ranked.push_back({rank(ip), ip});
+      std::stable_sort(ranked.begin(), ranked.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+      ips.clear();
+      for (size_t i = 0; i < kMaxAddresses; i++)
+        ips.push_back(ranked[i].second);
+    }
+    if (!gave || (ips.empty() && senders.empty()))
       continue;
+    const std::string ip = ips.empty() ? "" : ips.front();
     if (ends(" Console"))
     {
       const std::string model = kind.size() > 14 ? kind.substr(6, kind.size() - 14) : "";  // "ETC - Console" has none
-      FoundConsole c{cleanText(name), cleanText(model), ip, cleanText(slpAttribute(a, "version")), "", ips, from};
-      if (std::none_of(out.begin(), out.end(), [&](const auto& o) { return o.name == c.name && o.ip == c.ip && o.model == c.model; }))
+      FoundConsole c{cleanText(name), cleanText(model), ip, cleanText(slpAttribute(a, "version")), "", ips, senders.empty() ? "" : senders.front(), senders};
+      const auto same = std::find_if(out.begin(), out.end(), [&](const auto& o) { return o.name == c.name && o.ip == c.ip && o.model == c.model; });
+      if (same == out.end())
         out.push_back(c);
+      else
+        for (const auto& x : c.senders)
+          if (std::find(same->senders.begin(), same->senders.end(), x) == same->senders.end())
+            same->senders.push_back(x);
     }
     else if (ends(" Host"))  // "<name> _1 : <show>_"
       if (const size_t p = name.find(" _"), q = name.find(" : ", p == std::string::npos ? 0 : p); p != std::string::npos && q != std::string::npos)
@@ -225,12 +261,15 @@ std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& replies, 
         std::string show = name.substr(q + 3);
         if (!show.empty() && show.back() == '_')
           show.pop_back();
-        shows.push_back({cleanText(name.substr(0, p)), cleanText(show), ips});
+        shows.push_back({cleanText(name.substr(0, p)), cleanText(show), ips, senders});
       }
   }
+  const auto common = [](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+    return std::any_of(a.begin(), a.end(), [&](const auto& x) { return std::find(b.begin(), b.end(), x) != b.end(); });
+  };
   for (auto& c : out)
     for (const auto& s : shows)  // the two entries can list the same addresses in another order
-      if (s.name == c.name && std::any_of(s.ips.begin(), s.ips.end(), [&](const auto& ip) { return std::find(c.ips.begin(), c.ips.end(), ip) != c.ips.end(); }))
+      if (s.name == c.name && (common(s.ips, c.ips) || (s.ips.empty() && c.ips.empty() && common(s.senders, c.senders))))
         c.show = s.show;
   std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return std::tie(a.name, a.ip) < std::tie(b.name, b.ip); });
   return out;
@@ -314,10 +353,7 @@ bool isWorthTrying(const std::string& ip, const std::vector<Network>& own)
   const auto a = parseAddress(ip);
   if (!a || !isUsable(ip, true))
     return false;
-  const auto in = [&](const std::string& network, int prefix) {
-    const auto n = parseAddress(network);
-    return n && prefix > 0 && prefix <= 32 && (*a ^ *n) >> (32 - prefix) == 0;  // 0 would be the whole internet
-  };
+  const auto in = [&](const std::string& network, int prefix) { return isIn(*a, {network, prefix}); };
   // All that IANA lists as not globally reachable, apart from those that isUsable leaves out:
   // https://www.iana.org/assignments/iana-ipv4-special-registry
   static const Network kNotPublic[] = {
@@ -370,14 +406,15 @@ static Sock beginConnect(const sockaddr_in& to)
   return kNoSock;
 }
 
-constexpr size_t kAtOnce = 8;  // connections being tried
+constexpr size_t kAtOnce = 8;         // connections being tried
+constexpr size_t kSearchAtOnce = 32;  // the same, by a search. A Mac app may have only 256 files open
 
 // Waits until some of these have connected or failed, and says which in `revents`. False if it can't wait.
 static bool waitToConnect(std::vector<pollfd>& p, int ms)
 {
 #ifdef _WIN32
   // select, not WSAPoll, which before Windows 10 2004 says nothing about a refused connection. It ignores sockets past FD_SETSIZE.
-  static_assert(kAtOnce <= FD_SETSIZE, "select can't wait for so many");
+  static_assert(kAtOnce <= FD_SETSIZE && kSearchAtOnce <= FD_SETSIZE, "select can't wait for so many");
   fd_set ready, bad;
   FD_ZERO(&ready);
   FD_ZERO(&bad);
@@ -402,7 +439,9 @@ static bool waitToConnect(std::vector<pollfd>& p, int ms)
 #endif
 }
 
-std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms, const std::atomic<bool>* cancel)
+// Those of the addresses that accept a connection, or only the first to do so. Tries `atOnce` at a time, for up to `groupMs`.
+static std::vector<std::string> connectTo(const std::vector<std::string>& ips, unsigned short port, int ms, size_t atOnce, int groupMs, bool onlyFirst,
+                                          const std::atomic<bool>* cancel)
 {
   using Clock = std::chrono::steady_clock;
   std::vector<std::pair<sockaddr_in, std::string>> all;
@@ -414,30 +453,32 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
     if (inet_pton(AF_INET, ip.c_str(), &to.sin_addr) == 1)
       all.push_back({to, ip});
   }
-  std::string found;
+  std::vector<std::string> found;
+  const auto enough = [&] { return onlyFirst && !found.empty(); };
   const auto end = Clock::now() + std::chrono::milliseconds(ms);
-  for (size_t first = 0; first < all.size() && found.empty(); first += kAtOnce)
+  for (size_t first = 0; first < all.size() && !enough(); first += atOnce)
   {
     // What one group leaves of its time goes to the rest
-    const auto groups = static_cast<Clock::rep>((all.size() - first + kAtOnce - 1) / kAtOnce);
-    const auto groupEnd = Clock::now() + (end - Clock::now()) / groups;
+    const auto groups = static_cast<Clock::rep>((all.size() - first + atOnce - 1) / atOnce);
+    const auto began = Clock::now();
+    const auto groupEnd = began + std::min<Clock::duration>((end - began) / groups, std::chrono::milliseconds(groupMs));
     auto going = [&] { return Clock::now() < groupEnd && !(cancel && *cancel); };
     if (!going())
       break;
     std::vector<pollfd> open;
     std::vector<std::string> names;  // of those in `open`
-    for (size_t i = first; i < std::min(all.size(), first + kAtOnce); i++)
+    for (size_t i = first; i < std::min(all.size(), first + atOnce); i++)
       if (const Sock s = beginConnect(all[i].first); s != kNoSock)
       {
         open.push_back({s, POLLOUT, 0});
         names.push_back(all[i].second);
       }
-    while (found.empty() && !open.empty() && going())
+    while (!enough() && !open.empty() && going())
     {
       const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(groupEnd - Clock::now()).count() + 1;
       if (!waitToConnect(open, static_cast<int>(std::clamp<long long>(left, 1, 50))))
         break;
-      for (size_t i = 0; i < open.size() && found.empty();)
+      for (size_t i = 0; i < open.size() && !enough();)
       {
         if (!open[i].revents)
         {
@@ -447,7 +488,7 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
         int problem = 0;
         socklen_t size = sizeof problem;
         if (getsockopt(open[i].fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&problem), &size) == 0 && !problem && (open[i].revents & POLLOUT))
-          found = names[i];
+          found.push_back(names[i]);
         closeSock(open[i].fd);
         open.erase(open.begin() + static_cast<std::ptrdiff_t>(i));
         names.erase(names.begin() + static_cast<std::ptrdiff_t>(i));
@@ -459,22 +500,34 @@ std::string firstReachable(const std::vector<std::string>& ips, unsigned short p
   return found;
 }
 
+std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms, const std::atomic<bool>* cancel)
+{
+  const auto found = connectTo(ips, port, ms, kAtOnce, ms, true, cancel);
+  return found.empty() ? "" : found.front();
+}
+
+std::vector<std::string> allReachable(const std::vector<std::string>& ips, unsigned short port, int ms)
+{
+  return connectTo(ips, port, ms, kSearchAtOnce, 1000, false, nullptr);
+}
+
 std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const std::atomic<bool>* cancel)
 {
   const std::vector<Network> own = ownNetworks();
   std::vector<std::string> ips;
-  std::copy_if(c.ips.begin(), c.ips.end(), std::back_inserter(ips), [&](const auto& ip) { return isWorthTrying(ip, own); });
-  const bool moved = std::find(c.ips.begin(), c.ips.end(), c.from) == c.ips.end() && isWorthTrying(c.from, own);
-  std::string otherwise = c.ip;
-  if (!isWorthTrying(c.ip, own) && (moved || !ips.empty()))
-    otherwise = ips.empty() ? c.from : ips.front();
-  if (ips.size() < 2 && !moved)
+  if (isWorthTrying(c.ip, own))
+    ips.push_back(c.ip);  // can be one that the console didn't give: see AddressCheck::Sender
+  for (const auto& ip : c.ips)
+    if (ip != c.ip && isWorthTrying(ip, own))
+      ips.push_back(ip);
+  const std::string otherwise = ips.empty() ? c.ip : ips.front();
+  if (ips.size() < 2)
     return otherwise;  // nothing to choose from
-  std::string ip = firstReachable(ips, port, ms, cancel);
-  if (ip.empty() && moved)
-    ip = firstReachable({c.from}, port, ms, cancel);
+  const std::string ip = firstReachable(ips, port, ms, cancel);
   return ip.empty() ? otherwise : ip;
 }
+
+bool isUncertain(const FoundConsole& c) { return c.check != AddressCheck::Answers && c.check != AddressCheck::Matches; }
 
 std::vector<FoundConsole> findConsoles(int ms, std::string& note)
 {
@@ -568,8 +621,14 @@ std::vector<FoundConsole> findConsoles(int ms, std::string& note)
   }
   for (Sock s : socks)
     closeSock(s);
-  auto out = consolesFrom(replies, sources);
-  chooseAddresses(out, 3000, [](const FoundConsole& c, int each) { return addressFor(c, 3037, each); });
+  const std::vector<Network> networks = ownNetworks();
+  auto out = consolesFrom(replies, sources, networks);
+  int left = 2000;  // for the addresses that consoles gave, and then half of it for senders
+  chooseAddresses(out, networks, [&](const std::vector<std::string>& ips) {
+    const int now = left;
+    left = 1000;
+    return allReachable(ips, 3037, now);
+  });
 #ifdef _WIN32
   if (started)
     WSACleanup();

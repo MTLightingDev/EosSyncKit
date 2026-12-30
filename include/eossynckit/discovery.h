@@ -11,11 +11,38 @@ namespace eossynckit {
 // The most addresses kept for one console. Real ones have a few; anything on the network can claim thousands.
 constexpr size_t kMaxAddresses = 8;
 
+// What is known about FoundConsole::ip. An open port doesn't show which console is there: checkConsoles in console_check.h
+// asks. Even that can't tell two consoles with the same version and show apart.
+enum class AddressCheck
+{
+  NotTried,   // it isn't worth trying: see isWorthTrying
+  NoAnswer,   // no address accepted a connection. Old, isolated, switched off or blocked by a firewall all look the same
+  Answers,    // it accepted a connection
+  Shared,     // it did, but it is also the address of another console here. One of them may be out of date
+  Sender,     // a guess: none that the console gave works, but this one, which told of it, does
+  // Only after checkConsoles
+  Matches,    // Eos there has the advertised version and show
+  OtherShow,  // the version, but another show. It can have been changed since, or this is another console
+  Differs     // another version, so another console: this entry is probably out of date
+};
+
 struct FoundConsole
 {
   std::string name, model, ip, version, show;
   std::vector<std::string> ips;  // the usable addresses it gave, up to kMaxAddresses; `ip` is the one to use
-  std::string from;              // where its answer came from
+  std::string from;              // where its answer came from first. Often another console in its session
+  std::vector<std::string> senders = {};    // everywhere it came from
+  std::vector<std::string> reachable = {};  // those of `ips` that accepted a connection
+  AddressCheck check = AddressCheck::NotTried;
+};
+
+// True if an app should warn before it uses `ip`: it may not work, or be another console's.
+bool isUncertain(const FoundConsole& c);
+
+struct Network
+{
+  std::string address;  // this computer's own
+  int prefix = 32;      // bits that are the same for the whole network
 };
 
 // Pure parts, unit tested.
@@ -27,16 +54,13 @@ std::string slpAttribute(const std::string& attributes, const std::string& name)
 // change the direction of the text around them. slpAttribute gives the text as it came; consolesFrom cleans what it returns.
 std::string cleanText(const std::string& text);
 // Consoles among these attribute replies, each joined to the entry that carries its open show. `sources`: the address each
-// reply came from. That is used if none of the addresses in it can be a console's.
-std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& attributeReplies, const std::vector<std::string>& sources = {});
+// reply came from. `ip` is the first address given, or "" if none can be a console's. If there are more than kMaxAddresses,
+// those on the networks `own` are kept first, then others worth trying.
+std::vector<FoundConsole> consolesFrom(const std::vector<std::string>& attributeReplies, const std::vector<std::string>& sources = {},
+                                       const std::vector<Network>& own = {});
 
 // What to tell the user when the network could not be searched, or gave no answer at all; "" when all is well.
 std::string searchNote(bool onNetwork, bool sent, bool answered);
-struct Network
-{
-  std::string address;  // this computer's own
-  int prefix = 32;      // bits that are the same for the whole network
-};
 // Whether a console could be at this address: any that isn't public, as it can be reached through a router even if this
 // computer is on another network, or a public one on one of these networks. Anything on the network can claim any address,
 // and an app shouldn't connect to the internet because of it.
@@ -45,13 +69,13 @@ bool isWorthTrying(const std::string& ip);  // with the networks this computer i
 // The first of these addresses to accept a TCP connection, or "" after `ms`, or soon after `cancel` becomes true. It tries
 // 8 at a time, so a longer list leaves less time for each address.
 std::string firstReachable(const std::vector<std::string>& ips, unsigned short port, int ms, const std::atomic<bool>* cancel = nullptr);
-// The address to use for a console: one it gave, else where its answer came from. Nomad keeps giving its old address after
-// its computer changes networks. If none works, the first it gave. Only addresses worth trying are tried or preferred.
+// Tries a console's addresses on another port, or again later. Returns the first to accept a connection: `ip` or one of `ips`.
+// If none does, `ip`, or the first one worth trying if `ip` isn't. With only one to choose from, returns it without trying.
 // `cancel` ends the search early, as if none worked.
 std::string addressFor(const FoundConsole& c, unsigned short port, int ms, const std::atomic<bool>* cancel = nullptr);
 
-// Asks on every network this computer is on, for about `ms`, and then takes up to about 3 seconds to choose the addresses.
-// `note`: see searchNote; there can be consoles as well.
+// Asks on every network this computer is on, for about `ms`, and then takes up to about 3 seconds to find out which
+// addresses accept a connection: see FoundConsole::check. `note`: see searchNote; there can be consoles as well.
 std::vector<FoundConsole> findConsoles(int ms, std::string& note);
 
 }  // namespace eossynckit
