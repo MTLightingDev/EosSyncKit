@@ -1,7 +1,9 @@
 #include "check.h"
+#include "console_match.h"
 
 #include <eossynckit/change_tracker.h>
 #include <eossynckit/commander.h>
+#include <eossynckit/console_check.h>
 #include <eossynckit/live_show.h>
 #include <eossynckit/reader.h>
 #include <eossynckit/testing/fake_console.h>
@@ -663,6 +665,92 @@ static void taughtConsole()
   CHECK(told == 1 && fired == 1);
 }
 
+static FoundConsole found(const std::string& name, const std::string& version, const std::string& show, const std::vector<std::string>& ips, AddressCheck check)
+{
+  FoundConsole c;
+  c.name = name, c.version = version, c.show = show, c.ips = c.reachable = ips, c.ip = ips.front(), c.check = check;
+  return c;
+}
+
+// Which console is at an address, from what it says
+static void matching()
+{
+  using Check = AddressCheck;
+  const auto match = [](std::vector<FoundConsole> all, const std::map<std::string, Identity>& at) {
+    matchConsoles(all, at);
+    return all;
+  };
+  const std::map<std::string, Identity> at = {{"a", {"3.3.5.36", "Easter (26-12-16)"}}, {"b", {"3.3.10.28", "Other"}}, {"c", {"3.3.10.28", ""}}, {"d", {"", ""}}};
+  // As on a real network: two consoles at one address, of which one is out of date
+  auto r = match({found("Chapel", "3.3.5.36", "Easter [26-12-16]", {"a"}, Check::Shared), found("RPU", "3.3.5.69", "Rig", {"a"}, Check::Shared)}, at);
+  CHECK(r[0].check == Check::Matches && r[1].check == Check::Differs && !isUncertain(r[0]) && isUncertain(r[1]) && r[1].ip == "a");
+  // The best of several addresses
+  r = match({found("X", "3.3.5.36", "Easter [26-12-16]", {"b", "d", "a"}, Check::Answers)}, at);
+  CHECK(r[0].ip == "a" && r[0].check == Check::Matches);
+  r = match({found("X", "3.3.10.28", "Gala", {"a", "d", "b"}, Check::Answers)}, at);
+  CHECK(r[0].ip == "b" && r[0].check == Check::OtherShow && isUncertain(r[0]));
+  r = match({found("X", "9", "Gala", {"a", "d"}, Check::Answers)}, at);
+  CHECK(r[0].ip == "d" && r[0].check == Check::Answers);  // not known is better than wrong
+  // Not enough to tell: no show, no version, or no answer in time
+  for (const auto& c : {found("X", "3.3.10.28", "Gala", {"c"}, Check::Answers), found("X", "3.3.10.28", "", {"b"}, Check::Answers), found("X", "", "Gala", {"b"}, Check::Answers),
+                        found("X", "3.3.10.28", "Gala", {"none"}, Check::Answers)})
+    CHECK(match({c}, at)[0].check == Check::Answers && match({c, c}, at)[1].check == Check::Shared);
+  // Two that say the same can't be told apart. One with another show doesn't change the one that matches
+  const auto same = found("X", "3.3.5.36", "Easter [26-12-16]", {"a"}, Check::Shared), other = found("Y", "3.3.5.36", "Gala", {"a"}, Check::Shared);
+  r = match({same, same}, at);
+  CHECK(r[0].check == Check::Shared && r[1].check == Check::Shared);
+  r = match({same, other}, at);
+  CHECK(r[0].check == Check::Matches && r[1].check == Check::OtherShow);
+  // A guess stays one unless it is wrong. What wasn't reached isn't asked
+  auto guess = found("X", "3.3.5.36", "Easter [26-12-16]", {"x"}, Check::Sender);
+  guess.ip = "a", guess.reachable.clear();
+  CHECK(match({guess}, at)[0].check == Check::Sender);
+  guess.version = "9";
+  CHECK(match({guess}, at)[0].check == Check::Differs);
+  for (const Check k : {Check::NoAnswer, Check::NotTried})
+    CHECK(match({found("X", "9", "", {"a"}, k)}, at)[0].check == k && addressesToAsk(found("X", "9", "", {"a"}, k)).empty());
+}
+
+static void checkingConsoles()
+{
+  FakeConsole console;
+  console.showName = "Easter (26-12-16)";
+  const unsigned short port = console.start();
+  std::vector<FoundConsole> all = {found("Chapel", "3.3.11.29", "Easter [26-12-16]", {"127.0.0.1"}, AddressCheck::Shared),
+                                   found("RPU", "3.3.5.69", "Rig", {"127.0.0.1"}, AddressCheck::Shared),
+                                   found("Two", "3.3.11.29", "Easter [26-12-16]", {"192.0.2.1", "127.0.0.1"}, AddressCheck::Answers)};
+  checkConsoles(all, 1500, port);
+  CHECK(all[1].check == AddressCheck::Differs && all[2].ip == "127.0.0.1" && all[0].check == AddressCheck::Shared && all[2].check == AddressCheck::Shared);
+  all.pop_back();
+  auto began = Clock::now();
+  checkConsoles(all, 5000, port);
+  CHECK(all[0].check == AddressCheck::Matches && Clock::now() - began < std::chrono::seconds(2) && console.connections == 2);
+  for (const auto& m : console.received())
+    CHECK(m.path == "/eos/get/version");  // and pings, which it leaves out
+
+  // Many that never answer: in time, and the one that does is still asked
+  std::vector<std::string> ips;
+  for (int i = 1; i <= 40; i++)
+    ips.push_back("192.0.2." + std::to_string(i));
+  ips.push_back("127.0.0.1");
+  all = {found("Last", "3.3.11.29", "Easter [26-12-16]", ips, AddressCheck::Answers)};
+  began = Clock::now();
+  checkConsoles(all, 3000, port);
+  CHECK(all[0].ip == "127.0.0.1" && all[0].check == AddressCheck::Matches && Clock::now() - began < std::chrono::seconds(5));
+
+  // Cancelled, nothing to ask, or not Eos: as before
+  const std::atomic<bool> cancel{true};
+  all = {found("X", "9", "", {"127.0.0.1"}, AddressCheck::Answers)};
+  checkConsoles(all, 1000, port, &cancel);
+  CHECK(all[0].check == AddressCheck::Answers);
+  std::vector<FoundConsole> none;
+  checkConsoles(none, 1000, port);
+  FakeConsole notEos;
+  notEos.isEos = false;
+  checkConsoles(all, 600, notEos.start());
+  CHECK(all[0].check == AddressCheck::Answers);
+}
+
 int main()
 {
   reading();
@@ -688,5 +776,7 @@ int main()
   undoAndBlind();
   writing();
   taughtConsole();
+  matching();
+  checkingConsoles();
   return finish("session");
 }

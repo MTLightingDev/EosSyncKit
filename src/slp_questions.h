@@ -5,7 +5,6 @@
 
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -32,8 +31,7 @@ public:
     return number;
   }
 
-  // The attributes in a reply from this address, or "" if it wasn't asked for them. Also "" if another address gave the
-  // same for the same service: a console on two networks answers on both.
+  // The attributes in a reply from this address, or "" if it wasn't asked for them, or has given them already.
   std::string answer(const std::string& address, const std::string& reply)
   {
     for (auto q = m_Asked.lower_bound({address, ""}); q != m_Asked.end() && q->first.first == address; ++q)
@@ -41,7 +39,7 @@ public:
         if (std::string t = slpAttributes(reply, q->second.number); !t.empty())
         {
           q->second.answered = true;
-          return m_Given.insert({q->first.second, t}).second ? t : "";
+          return t;
         }
     return "";
   }
@@ -54,7 +52,6 @@ private:
   };
   unsigned short m_First;
   std::map<std::pair<std::string, std::string>, Question> m_Asked;  // by address, service
-  std::set<std::pair<std::string, std::string>> m_Given;            // service, attributes
 };
 
 }  // namespace eossynckit

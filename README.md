@@ -49,7 +49,8 @@ is one more dependency.
 | `ChangeTracker` | Says what to read again after a change, including what Eos doesn't mention |
 | `features` | Says what can be read from each version of Eos: yes, no, or not known |
 | `LiveShow` | EosSyncLib's own live copy of the show, fed by a `Session` |
-| `findConsoles` | Finds consoles on the network. A library of its own, which also works on Linux |
+| `findConsoles` | Finds consoles on the network, and which of their addresses accept a connection. A library of its own, which also works on Linux |
+| `checkConsoles` | Asks the found consoles for their version, because Eos also advertises old addresses that can be another console's by now |
 | `compat` | Fixes EosSyncLib doesn't have yet, used only while it lacks them |
 | `Commander` | Types commands, sets labels, saves, and reports each write for a journal. **Can change a show.** A separate library, so apps that only read never include it |
 | `WriteAccess` | Sends any message, for libraries that add their own kind of writing. **Can change a show and what is on stage.** Also a separate library |

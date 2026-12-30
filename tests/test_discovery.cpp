@@ -3,7 +3,7 @@
 #define _CRT_SECURE_NO_WARNINGS  // for getenv
 #endif
 #include "check.h"
-#include "choose_addresses.h"
+#include "address_choice.h"
 #include "slp_questions.h"
 
 #include <eossynckit/discovery.h>
@@ -40,32 +40,45 @@ static void forgedAddresses()
     for (const auto& ip : ips)
       dmp += (dmp.empty() ? "esta.sdt/" : ",esta.sdt/") + ip + ":5568;esta.dmp/cd:A";
     const auto found = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=" + dmp + ")"}, {source});
-    CHECK(found.size() <= 1 && (found.empty() || (!found[0].ips.empty() && found[0].ip == found[0].ips.front() && found[0].from == source)));
-    return found.empty() ? Ips() : found[0].ips;
+    CHECK(found.size() <= 1 && (found.empty() || (found[0].ip == (found[0].ips.empty() ? "" : found[0].ips.front()) && found[0].from == source)));
+    return found.empty() ? Ips{"not found"} : found[0].ips;
   };
   const Ips bad = {"", "junk", "10.0.0", "10.0.0.256", "010.0.0.1", "0x0a.0.0.1", "167772161", " 10.0.0.1", "10.0.0.1 ", "10.0.0.1\\00", "::1", "localhost",
                    "0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.253", "240.0.0.1", "255.255.255.255", "127.0.0.1", "127.9.9.9"};
   for (const auto& ip : bad)
   {
-    CHECK(from({ip}, "").empty());
+    CHECK(from({ip}, "") == Ips{"not found"});
     CHECK(from({ip, "10.0.0.5"}, "10.0.0.7") == Ips{"10.0.0.5"});
-    CHECK(from({ip}, "10.0.0.7") == Ips{"10.0.0.7"});  // where the answer came from
+    CHECK(from({ip}, "10.0.0.7").empty());  // found, but the sender isn't an address that it gave
   }
-  CHECK(from({"junk"}, "junk").empty() && from({"junk"}, "224.0.0.1").empty() && from({}, "10.0.0.7").empty());
+  for (const auto& nobody : {from({"junk"}, "junk"), from({"junk"}, "224.0.0.1"), from({}, "10.0.0.7")})
+    CHECK(nobody == Ips{"not found"});
   CHECK(from({"1.0.0.1", "126.1.1.1", "128.0.0.1", "169.254.1.1", "223.255.255.254"}, "") ==
         Ips({"1.0.0.1", "126.1.1.1", "128.0.0.1", "169.254.1.1", "223.255.255.254"}));
   // Loopback, only from this computer
   CHECK(from({"127.0.0.1", "10.0.0.5"}, "127.0.0.1") == Ips({"127.0.0.1", "10.0.0.5"}));
   CHECK(from({"127.0.0.1", "10.0.0.5"}, "10.0.0.7") == Ips{"10.0.0.5"});
-  // About as many as fit in one answer: the first usable ones, each once
+  // About as many as fit in one answer: each once, and those worth trying first
   Ips many = bad, want;
   many.insert(many.end(), 100, "8.8.8.8");
-  want.push_back("8.8.8.8");
   for (int i = 0; i < 4000; i++)
     many.push_back("10.1." + std::to_string(i / 250) + "." + std::to_string(i % 250 + 1));
-  for (size_t i = 1; i < kMaxAddresses; i++)
+  for (size_t i = 1; i <= kMaxAddresses; i++)
     want.push_back("10.1.0." + std::to_string(i));
   CHECK(from(many, "10.0.0.7") == want);
+  // One on this computer's own network is kept even if it comes last. Up to the limit, the order stays
+  std::string dmp;
+  for (const auto& ip : many)
+    dmp += "esta.sdt/" + ip + ":1,";
+  const std::vector<Network> own = {{"192.168.5.1", 24}, {"10.9.9.9", 8}};
+  const auto kept = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=" + dmp + "esta.sdt/192.168.5.7:1)"}, {"10.0.0.7"}, {own[0]});
+  CHECK(kept.size() == 1 && kept[0].ips.size() == kMaxAddresses && kept[0].ip == "192.168.5.7" && kept[0].ips[1] == "10.1.0.1");
+  const auto few = consolesFrom({"(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/172.16.0.1:1,esta.sdt/192.168.5.7:1)"}, {}, own);
+  CHECK(few.size() == 1 && few[0].ip == "172.16.0.1");
+  // Everyone who sent the same answer is remembered, and one of them being this computer is enough for loopback
+  const std::string self = "(acn-fctn=ETC - EOS Console),(acn-uacn=Desk),(csl-esta.dmp=esta.sdt/127.0.0.1:1)";
+  const auto merged = consolesFrom({self, self, self, self}, {"10.0.0.7", "127.0.0.1", "10.0.0.7", "junk"});
+  CHECK(merged.size() == 1 && merged[0].ip == "127.0.0.1" && merged[0].from == "10.0.0.7" && merged[0].senders == Ips({"10.0.0.7", "127.0.0.1"}));
 }
 
 static void worthTrying()
@@ -95,11 +108,11 @@ static void worthTrying()
   const auto use = [](const std::vector<std::string>& ips, const std::string& from) {
     return addressFor({"Desk", "EOS", ips.front(), "", "", ips, from}, 1, 50);
   };
-  CHECK(use({"8.8.8.8", "127.0.0.2"}, "127.0.0.2") == "127.0.0.2");  // a public one isn't preferred
+  CHECK(use({"8.8.8.8", "127.0.0.2"}, "") == "127.0.0.2");  // a public one isn't preferred
   CHECK(use({"8.8.8.8", "127.0.0.2", "127.0.0.3"}, "") == "127.0.0.2");
-  CHECK(use({"8.8.8.8"}, "127.0.0.2") == "127.0.0.2");
-  CHECK(use({"8.8.8.8", "1.1.1.1"}, "9.9.9.9") == "8.8.8.8");  // none is worth trying: the first it gave
-  CHECK(use({"127.0.0.2", "8.8.8.8"}, "8.8.8.8") == "127.0.0.2");
+  CHECK(use({"8.8.8.8"}, "127.0.0.2") == "8.8.8.8");  // the sender can be another console
+  CHECK(use({"8.8.8.8", "1.1.1.1"}, "") == "8.8.8.8");  // none is worth trying: the first it gave
+  CHECK(use({"127.0.0.2", "8.8.8.8"}, "") == "127.0.0.2");
   FoundConsole c{"Desk", "EOS", "127.0.0.3", "", "", {"127.0.0.2", "127.0.0.3"}, ""};
   CHECK(addressFor(c, 1, 50) == "127.0.0.3");  // one that was chosen before stays
 }
@@ -159,10 +172,10 @@ static void answering()
   CHECK(q.answer("10.0.0.1", reply(2, "(forged)")).empty() && q.answer("10.0.0.1", "junk").empty() && q.answer("", reply(*a, "(forged)")).empty());
   CHECK(q.answer("10.0.0.1", reply(*a, "(real)")) == "(real)");
   CHECK(q.answer("10.0.0.1", reply(*a, "(late)")).empty() && !q.ask("10.0.0.1", "x"));
-  // Another address announced the same service: it can neither replace nor hide the first, and the same answer isn't repeated
+  // Another address announced the same service: it can neither replace nor hide the first
   CHECK(q.answer("10.0.0.2", reply(*c, "(other)")) == "(other)");
   const auto d = q.ask("10.0.0.3", "x"), e = q.ask("10.0.0.3", "y");
-  CHECK(d && e && q.answer("10.0.0.3", reply(*d, "(real)")).empty() && !q.ask("10.0.0.3", "x"));
+  CHECK(d && e && q.answer("10.0.0.3", reply(*d, "(real)")) == "(real)" && !q.ask("10.0.0.3", "x"));
   CHECK(q.answer("10.0.0.3", reply(*e, "(real)")) == "(real)" && q.answer("10.0.0.1", reply(*b, "(y)")) == "(y)");
   // No more than the limit, but a lost question can still be asked again
   SlpQuestions full(0);
@@ -171,37 +184,80 @@ static void answering()
   CHECK(!full.ask("10.0.0.1", "more") && !full.ask("10.0.0.2", "0") && full.ask("10.0.0.1", "7") == 7);
 }
 
-// However many consoles there are, few are tried at once, each is tried once, and the time is for all of them.
+// Which address is used, on a made-up network
 static void choosing()
 {
-  using Clock = std::chrono::steady_clock;
-  for (const int count : {0, 1, 3, 8, 9, 500})
-  {
-    std::vector<FoundConsole> all(static_cast<size_t>(count));
-    for (int i = 0; i < count; i++)
-      all[static_cast<size_t>(i)].name = std::to_string(i);
-    std::atomic<int> now{0}, most{0}, calls{0}, wrongTime{0};
-    const auto began = Clock::now();
-    chooseAddresses(all, 1000, [&](const FoundConsole& c, int ms) {
-      const int n = ++now;
-      for (int m = most; n > m && !most.compare_exchange_weak(m, n);)
-        ;
+  using Ips = std::vector<std::string>;
+  using Check = AddressCheck;
+  const auto console = [](const std::string& name, const Ips& ips, const Ips& senders) {
+    FoundConsole c;
+    c.name = name, c.ips = ips, c.senders = senders, c.ip = ips.empty() ? "" : ips.front();
+    return c;
+  };
+  Ips tried;
+  int calls = 0;
+  const auto choose = [&](std::vector<FoundConsole> all, const Ips& up) {
+    tried.clear(), calls = 0;
+    chooseAddresses(all, {{"10.0.0.100", 24}}, [&](const Ips& ips) {
       calls++;
-      wrongTime += ms < 0 || ms > 500 || (count <= 8 && ms < 300);
-      std::this_thread::sleep_for(std::chrono::milliseconds(count > 100 ? 2 * ms : 20));  // the slowest it can be
-      now--;
-      return "for " + c.name;
+      Ips out;
+      for (const auto& ip : ips)
+      {
+        tried.push_back(ip);
+        if (std::find(up.begin(), up.end(), ip) != up.end())
+          out.push_back(ip);
+      }
+      return out;
     });
-    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
-    CHECK(calls == count && most <= static_cast<int>(kProbes) && (count < 2 || most > 1) && wrongTime == 0 && took < 2500);
-    CHECK(std::all_of(all.begin(), all.end(), [](const FoundConsole& c) { return c.ip == "for " + c.name; }));
+    return all;
+  };
+
+  // An isolated network is normal. All that work are remembered, and a single address is tried too
+  auto r = choose({console("A", {"10.5.0.1", "10.0.0.1", "10.0.0.2"}, {"10.0.0.9"}), console("B", {"10.0.0.3"}, {})}, {"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.9"});
+  CHECK(r[0].ip == "10.0.0.1" && r[0].check == Check::Answers && r[0].reachable == Ips({"10.0.0.1", "10.0.0.2"}) && !isUncertain(r[0]));
+  CHECK(r[1].ip == "10.0.0.3" && r[1].check == Check::Answers && calls == 1 && tried == Ips({"10.5.0.1", "10.0.0.3", "10.0.0.1", "10.0.0.2"}));
+  r = choose({console("A", {"10.0.0.1"}, {})}, {});
+  CHECK(r[0].ip == "10.0.0.1" && r[0].check == Check::NoAnswer && r[0].reachable.empty() && isUncertain(r[0]));
+  // Public ones aren't tried, listed or not
+  r = choose({console("A", {"8.8.8.8", "10.0.0.1"}, {}), console("B", {"8.8.8.8"}, {"9.9.9.9"})}, {"8.8.8.8", "9.9.9.9"});
+  CHECK(r[0].ip == "10.0.0.1" && r[0].check == Check::NoAnswer && r[1].ip == "8.8.8.8" && r[1].check == Check::NotTried && tried == Ips{"10.0.0.1"});
+
+  // A was replaced by B, which still tells of it: B's address is never used for A
+  for (const char* old : {"10.0.0.1", "8.8.8.8"})
+  {
+    r = choose({console("A", {old}, {"10.0.0.2"}), console("B", {"10.0.0.2"}, {"10.0.0.2"})}, {"10.0.0.2"});
+    CHECK(r[0].ip == old && r[0].check != Check::Sender && isUncertain(r[0]) && r[1].check == Check::Answers);
   }
-  std::vector<FoundConsole> one(1);
-  int given = 0;
-  chooseAddresses(one, 60000, [&](const FoundConsole&, int ms) { return given = ms, ""; });
-  CHECK(given == 1000);
-  chooseAddresses(one, 0, [&](const FoundConsole&, int ms) { return given = ms, ""; });
-  CHECK(given == 0);
+  r = choose({console("A", {}, {"10.0.0.2"}), console("B", {"10.0.0.2"}, {"10.0.0.2"})}, {"10.0.0.2"});
+  CHECK(r.size() == 1 && r[0].name == "B");  // no address at all
+  // Even if B listed one that doesn't work from here
+  r = choose({console("A", {"10.0.0.1"}, {"10.0.0.2"}), console("B", {"10.0.0.2", "10.5.0.2"}, {})}, {});
+  CHECK(r[0].check == Check::NoAnswer && calls == 1);
+
+  // A Nomad that changed networks, in a session with B and C. B tells of it as well
+  r = choose({console("Nomad", {"10.7.0.1"}, {"10.0.0.2", "10.0.0.5"}), console("B", {"10.0.0.2"}, {"10.0.0.2", "10.0.0.5"}), console("C", {"10.0.0.3"}, {"10.0.0.5"})},
+             {"10.0.0.2", "10.0.0.3", "10.0.0.5"});
+  CHECK(r[0].ip == "10.0.0.5" && r[0].check == Check::Sender && isUncertain(r[0]) && r[0].ips == Ips{"10.7.0.1"} && r[0].reachable.empty() && calls == 2);
+  CHECK(r[1].check == Check::Answers && r[2].check == Check::Answers);
+  r = choose({console("Nomad", {}, {"10.0.0.5"})}, {"10.0.0.5"});
+  CHECK(r.size() == 1 && r[0].ip == "10.0.0.5" && r[0].check == Check::Sender);
+  // The sender doesn't accept a connection; or it could be either of two
+  r = choose({console("Nomad", {"10.7.0.1"}, {"10.0.0.5"})}, {});
+  CHECK(r[0].ip == "10.7.0.1" && r[0].check == Check::NoAnswer);
+  r = choose({console("Nomad", {"10.7.0.1"}, {"10.0.0.5"}), console("Gone", {"10.7.0.2"}, {"10.0.0.5"})}, {"10.0.0.5"});
+  CHECK(r[0].check == Check::NoAnswer && r[1].check == Check::NoAnswer && calls == 1);
+  // This computer: loopback and its own address are the same place
+  r = choose({console("A", {"10.0.0.1"}, {"127.0.0.1"}), console("Here", {"10.0.0.100"}, {"127.0.0.1"})}, {"10.0.0.100", "127.0.0.1"});
+  CHECK(r[0].check == Check::NoAnswer && r[1].check == Check::Answers);
+  r = choose({console("Here", {"10.7.0.1"}, {"127.0.0.1"})}, {"127.0.0.1"});
+  CHECK(r[0].ip == "127.0.0.1" && r[0].check == Check::Sender);
+
+  // An old address that is now another console's. One that only this console has is better
+  r = choose({console("Old", {"10.0.0.1"}, {}), console("New", {"10.0.0.1"}, {})}, {"10.0.0.1"});
+  CHECK(r.size() == 2 && r[0].check == Check::Shared && r[1].check == Check::Shared && isUncertain(r[0]) && calls == 1 && tried.size() == 1);
+  r = choose({console("Old", {"10.0.0.1", "10.0.0.2"}, {}), console("New", {"10.0.0.1"}, {})}, {"10.0.0.1", "10.0.0.2"});
+  CHECK(r[0].ip == "10.0.0.2" && r[0].check == Check::Answers && r[1].ip == "10.0.0.1" && r[1].check == Check::Answers);
+  CHECK(choose({}, {}).empty() && calls == 0);
 }
 
 // Real connections, on this computer. 192.0.2.x is never in use.
@@ -219,21 +275,20 @@ static void reaching()
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   socklen_t size = sizeof a;
-  CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 8) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
+  CHECK(bind(l, reinterpret_cast<sockaddr*>(&a), size) == 0 && listen(l, 64) == 0 && getsockname(l, reinterpret_cast<sockaddr*>(&a), &size) == 0);
   const unsigned short port = ntohs(a.sin_port);
   using Clock = std::chrono::steady_clock;
   const auto since = [](Clock::time_point t) { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count(); };
 
   // A console with two addresses, only the second of which works from here
   CHECK(firstReachable({"192.0.2.1", "127.0.0.1"}, port, 1000) == "127.0.0.1");
-  // Nomad after a network change: it gives only its old address, but answers from the new one.
-  auto moved = consolesFrom({"(acn-fctn=ETC - ETCnomad Console),(acn-uacn=Mac),(csl-esta.dmp=esta.sdt/192.0.2.1:1)"}, {"127.0.0.1"});
-  CHECK(moved.size() == 1 && moved[0].ip == "192.0.2.1" && moved[0].from == "127.0.0.1");
-  CHECK(addressFor(moved.at(0), port, 300) == "127.0.0.1");
-  moved[0].from = "192.0.2.2";
-  CHECK(addressFor(moved[0], port, 100) == "192.0.2.1");  // neither works: the one it gave
-  moved[0].from = moved[0].ip;
-  CHECK(addressFor(moved[0], port, 100) == "192.0.2.1");
+  // On another port, the address in use is tried too, even if the console didn't give it. Its sender isn't
+  FoundConsole c{"Desk", "EOS", "127.0.0.1", "", "", {"192.0.2.1"}, ""};
+  CHECK(addressFor(c, port, 300) == "127.0.0.1");
+  c = {"Desk", "EOS", "192.0.2.1", "", "", {"192.0.2.1", "192.0.2.2"}, "127.0.0.1"};
+  CHECK(addressFor(c, port, 100) == "192.0.2.1");
+  c.ips.push_back("127.0.0.1");
+  CHECK(addressFor(c, port, 300) == "127.0.0.1");
 
   // More addresses than select can take on Windows (64). The last one still gets its turn, and the time is for all of them
   std::vector<std::string> many;
@@ -244,20 +299,25 @@ static void reaching()
   many.push_back("127.0.0.1");
   CHECK(firstReachable(many, port, 1500) == "127.0.0.1");
 
-  // A real console after a hundred false ones is still found, in time
-  std::vector<FoundConsole> consoles(100, FoundConsole{"False", "EOS", "192.0.2.1", "", "", {"192.0.2.1", "192.0.2.2"}, "192.0.2.3"});
-  consoles.push_back({"Real", "EOS", "192.0.2.1", "", "", {"192.0.2.1", "127.0.0.1"}, "127.0.0.1"});
+  // A real console after a hundred false ones is still found, in time. A search finds all that work, not only the first
+  std::vector<FoundConsole> consoles(101);
+  for (size_t i = 0; i < consoles.size(); i++)
+    consoles[i].ips = {"192.0.2." + std::to_string(i + 1), "198.51.100." + std::to_string(i + 1)};
+  consoles.back().ips = {"192.0.2.1", "127.0.0.1"};
   began = Clock::now();
-  chooseAddresses(consoles, 2000, [&](const FoundConsole& c, int ms) { return addressFor(c, port, ms); });
-  CHECK(consoles.back().ip == "127.0.0.1" && consoles.front().ip == "192.0.2.1" && since(began) < 4000);
+  chooseAddresses(consoles, {}, [&](const std::vector<std::string>& ips) { return allReachable(ips, port, 2000); });
+  CHECK(consoles.back().ip == "127.0.0.1" && consoles.back().check == AddressCheck::Answers && since(began) < 3000);
+  CHECK(consoles.front().ip == "192.0.2.1" && consoles.front().check == AddressCheck::NoAnswer);
+  CHECK(allReachable({"127.0.0.1", "192.0.2.1", "127.0.0.1"}, port, 500).size() == 2);
+  began = Clock::now();
+  CHECK(allReachable({"192.0.2.1"}, port, 60000).empty() && since(began) < 2500);  // a second is enough for one group
 
   // Cancelled before and during
   std::atomic<bool> cancel{true};
   CHECK(firstReachable({"127.0.0.1"}, port, 1000, &cancel).empty());
-  moved[0].from = "127.0.0.1";
-  CHECK(addressFor(moved[0], port, 1000, &cancel) == "192.0.2.1");
+  CHECK(addressFor(c, port, 1000, &cancel) == "192.0.2.1");
   cancel = false;
-  CHECK(firstReachable({"127.0.0.1"}, port, 1000, &cancel) == "127.0.0.1" && addressFor(moved[0], port, 300, &cancel) == "127.0.0.1");
+  CHECK(firstReachable({"127.0.0.1"}, port, 1000, &cancel) == "127.0.0.1" && addressFor(c, port, 300, &cancel) == "127.0.0.1");
   began = Clock::now();
   std::thread later([&] { std::this_thread::sleep_for(std::chrono::milliseconds(100)), cancel = true; });
   CHECK(firstReachable({"192.0.2.1", "192.0.2.2"}, port, 10000, &cancel).empty() && since(began) < 2000);
@@ -395,9 +455,6 @@ private:
 
   void run()
   {
-    const std::string dmp = ",(csl-esta.dmp=esta.sdt/127.0.0.1:5568;esta.dmp)";
-    const std::string about[] = {"(acn-fctn=ETC - Ion Console),(acn-uacn=Test desk),(version=3.3.11)" + dmp,
-                                 "(acn-fctn=ETC - Ion Host),(acn-uacn=Test desk _1 : My show_)" + dmp};
     while (!m_Stop)
     {
       char buf[2048];
@@ -407,6 +464,12 @@ private:
       if (n < 16 || (m_NetworkOnly && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK)))
         continue;
       const std::string q(buf, static_cast<size_t>(n));
+      char here[INET_ADDRSTRLEN] = "127.0.0.1";  // over the network, this computer's address there: loopback wouldn't be believed
+      if (m_NetworkOnly)
+        inet_ntop(AF_INET, &from.sin_addr, here, sizeof here);
+      const std::string dmp = ",(csl-esta.dmp=esta.sdt/" + std::string(here) + ":5568;esta.dmp)";
+      const std::string about[] = {"(acn-fctn=ETC - Ion Console),(acn-uacn=Test desk),(version=3.3.11)" + dmp,
+                                   "(acn-fctn=ETC - Ion Host),(acn-uacn=Test desk _1 : My show_)" + dmp};
       const auto answer = [&](Sock s, const std::string& body) {
         std::string r{2, static_cast<char>(q[1] + 1)};
         r += '\0', u16(r, 16 + body.size());  // the length has three bytes
@@ -469,7 +532,7 @@ static void searching()
     {
       CHECK(c.name != "Forged desk");
       if (c.name == "Test desk")
-        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == c.from;  // it gives only loopback
+        seen += c.model == "Ion" && c.version == "3.3.11" && c.show == "My show" && c.ip == (networkOnly ? c.from : "127.0.0.1") && c.check != AddressCheck::NotTried;
     }
     std::printf("search %s: %s\n", where, seen ? "found" : "NOT found");
     if (!networkOnly)
